@@ -1,0 +1,1456 @@
+# -*- coding: utf-8 -*-
+"""
+Mapeamento de mercado BACEN — gerador de planilha (v3)
+=======================================================
+Baixa dados abertos oficiais do Banco Central (em paralelo) e gera um Excel com:
+  - Autorizadas            : entidades autorizadas (CNPJ, nome, tipo, situação, segmento
+                             individual + do conglomerado, porte financeiro, chaves Pix,
+                             Pix, Open Finance, fit Matera, UF/município, site, e-mail)
+  - Novidades              : o que mudou desde a última execução (radar de mercado)
+  - Em autorização         : processos de autorização em aberto (com fit Matera)
+  - Migrações de segmento  : histórico completo de mudanças S1-S5 desde 2018 (IF.data)
+  - Participantes do Pix   : lista diária do SPI + volume de chaves
+  - Open Finance           : participantes do diretório oficial
+  - Regimes especiais      : intervenção, liquidação, falência (sinal de consolidação)
+  - Cooperativas           : detalhe das cooperativas (classe, tipo, categoria)
+  - Segmentação oficial    : lista S1-S5 publicada no site do BCB
+  - Não cruzados           : nomes da lista oficial sem par identificado (com candidatos)
+  - Dicionário / Leia-me   : legendas, fontes, datas-base
+
+Também gera novidades-AAAA-MM-DD.txt (resumo em texto pronto pra colar no Teams).
+
+Uso:  python atualizar_mapeamento_bacen.py   (ou duplo clique no .bat)
+"""
+
+import csv
+import datetime as dt
+import html as html_mod
+import io
+import json
+import re
+import shutil
+import sys
+import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import requests
+
+# quando empacotado como .exe (PyInstaller), a pasta de trabalho é a do executável
+if getattr(sys, "frozen", False):
+    OUT_DIR = Path(sys.executable).resolve().parent
+else:
+    OUT_DIR = Path(__file__).resolve().parent
+HIST_DIR = OUT_DIR / "historico"
+
+# OPCIONAL: caminho de uma pasta compartilhada/sincronizada (OneDrive, Teams).
+# Se preenchido, cada execução copia a planilha, o resumo e o dashboard pra lá.
+# Ex.: PASTA_COMPARTILHADA = r"C:\Users\<seu.usuario>\OneDrive - Matera\MI\radar-bacen"
+PASTA_COMPARTILHADA = r""
+OLINDA = "https://olinda.bcb.gov.br/olinda/servico"
+TIMEOUT = 300
+HEADERS = {"User-Agent": "matera-mapeamento-bacen/3.0"}
+GUID_SEGMENTACAO_FALLBACK = "bd076394-4786-4aeb-83f0-9c6d526c44f6"
+PRIMEIRO_TRI_SEGMENTACAO = "201803"  # Res. CMN 4.553/2017 passou a valer em 2018
+
+# ------------------------------------------------------------------ fit Matera
+# Heurística CONFIGURÁVEL: tipo de entidade (ou segmento pretendido) -> produtos
+# com melhor encaixe. Edite à vontade — é regra de marketing, não dado do BCB.
+FIT_MATERA = [
+    ("Cooperativa de Crédito",            "Core (coop) / Crédito / Pagamentos"),
+    ("Confederação",                      "Core (coop) / Digital Twin"),
+    ("Banco Múltiplo",                    "Core / Digital Twin / Pagamentos / RegTech"),
+    ("Banco Comercial",                   "Core / Digital Twin / Pagamentos / RegTech"),
+    ("Banco de Investimento",             "Digital Twin / Riscos / RegTech"),
+    ("Banco de Desenvolvimento",          "Core / RegTech"),
+    ("Banco de Câmbio",                   "Digital Twin / RegTech"),
+    ("Caixa Econômica",                   "Core / Pagamentos"),
+    ("Instituição de Pagamento",          "Pagamentos / Digital Twin"),
+    ("Sociedade de Crédito Direto",       "Crédito / Digital Twin"),
+    ("Sociedade de Crédito, Financiamento", "Crédito / Digital Twin"),
+    ("Sociedade de Crédito ao Microempreendedor", "Crédito"),
+    ("Sociedade de Empréstimo entre Pessoas", "Crédito"),
+    ("Sociedade de Crédito Imobiliário",  "Crédito"),
+    ("Companhia Hipotecária",             "Crédito"),
+    ("Agência de Fomento",                "Crédito / RegTech"),
+    ("Administradora de Consórcio",       "Pagamentos (Pix)"),
+    ("Sociedade Prestadora de Serviços de Ativos Virtuais", "Digital Twin / Pagamentos"),
+]
+
+
+def fit_matera(tipo):
+    tipo = tipo or ""
+    for chave, produtos in FIT_MATERA:
+        if chave.lower() in tipo.lower():
+            return produtos
+    return ""
+
+
+# validação de sanidade: mínimo de registros esperado por fonte
+MINIMOS = {
+    "entidades": 4000, "ifdata": 4000, "seg_oficial": 1000, "processos": 50,
+    "contatos": 1000, "pix": 500, "valores": 10000, "openfinance": 50, "chaves": 300,
+}
+AVISOS = []
+
+
+def aviso(msg):
+    AVISOS.append(msg)
+    print(f"  AVISO: {msg}")
+
+
+def fetch_json(url, params, tentativas=3, timeout=TIMEOUT):
+    for i in range(tentativas):
+        try:
+            r = requests.get(url, params=params, timeout=timeout, headers=HEADERS)
+            if r.ok and r.text.lstrip().startswith(("{", "[")):
+                return r.json()
+        except requests.RequestException:
+            pass
+        time.sleep(3 * (i + 1))
+    return None
+
+
+def odata(servico, recurso, param_nome, param_valor, top=200000, quote=True):
+    url = f"{OLINDA}/{servico}/odata/{recurso}({param_nome}=@{param_nome})"
+    valor = f"'{param_valor}'" if quote else str(param_valor)
+    data = fetch_json(url, {f"@{param_nome}": valor, "$format": "json", "$top": top})
+    return data["value"] if data else None
+
+
+def odata_simples(servico, recurso, top=200000):
+    data = fetch_json(f"{OLINDA}/{servico}/odata/{recurso}",
+                      {"$format": "json", "$top": top})
+    return data["value"] if data else None
+
+
+def checa(nome_fonte, rows, rotulo):
+    rows = rows or []
+    minimo = MINIMOS.get(nome_fonte, 0)
+    if len(rows) < minimo:
+        aviso(f"{rotulo}: veio com {len(rows)} registros (esperado >= {minimo}) — "
+              f"fonte instável ou mudou; aba correspondente pode sair incompleta.")
+    return rows
+
+
+# ---------------------------------------------------------------- coleta
+
+def coleta_entidades(hoje):
+    rows = odata("BcBase/versao/v2", "EntidadesSupervisionadas",
+                 "dataBase", hoje.strftime("%m-%d-%Y")) or []
+    print(f"  Entidades supervisionadas: {len(rows)}")
+    return rows
+
+
+def coleta_cooperativas(hoje):
+    rows = odata("BcBase/versao/v2", "Cooperativas", "dataBase",
+                 hoje.strftime("%m-%d-%Y")) or []
+    print(f"  Cooperativas: {len(rows)}")
+    return rows
+
+
+def _quarters_desde(inicio, hoje):
+    """Todos os AnoMes trimestrais de `inicio` até o trimestre corrente."""
+    out, ano, mes = [], int(inicio[:4]), int(inicio[4:])
+    lim = hoje.year * 100 + hoje.month
+    while ano * 100 + mes <= lim:
+        out.append(f"{ano}{mes:02d}")
+        mes += 3
+        if mes > 12:
+            mes, ano = 3, ano + 1
+    return out
+
+
+def _fetch_ifdata_cadastro(anomes):
+    url = f"{OLINDA}/IFDATA/versao/v1/odata/IfDataCadastro(AnoMes=@AnoMes)"
+    data = fetch_json(url, {"@AnoMes": anomes, "$format": "json", "$top": 200000},
+                      tentativas=2)
+    return data["value"] if data else None
+
+
+def coleta_ifdata(hoje):
+    """Cadastro IF.data do trimestre mais recente disponível."""
+    quarters = _quarters_desde(PRIMEIRO_TRI_SEGMENTACAO, hoje)
+    for anomes in reversed(quarters[-6:]):
+        rows = _fetch_ifdata_cadastro(anomes)
+        if rows:
+            print(f"  IF.data cadastro: {len(rows)} registros (data-base {anomes})")
+            return checa("ifdata", rows, "IF.data cadastro"), anomes
+    aviso("IF.data indisponível — sem segmento do conglomerado nesta execução.")
+    return [], "indisponível"
+
+
+def coleta_valores(anomes):
+    if anomes == "indisponível":
+        return {}
+    url = (f"{OLINDA}/IFDATA/versao/v1/odata/IfDataValores("
+           f"AnoMes=@AnoMes,TipoInstituicao=@TipoInstituicao,Relatorio=@Relatorio)")
+    data = fetch_json(url, {"@AnoMes": anomes, "@TipoInstituicao": 3,
+                            "@Relatorio": "'1'", "$format": "json", "$top": 200000})
+    rows = checa("valores", data["value"] if data else [], "IF.data valores (Resumo)")
+    por_inst = {}
+    for r in rows:
+        cod = str(r.get("CodInst") or "")
+        if r.get("Saldo") is not None and cod.isdigit():
+            por_inst.setdefault(cod.zfill(8), {})[r.get("NomeColuna")] = r["Saldo"]
+    print(f"  IF.data valores: porte financeiro de {len(por_inst)} instituições")
+    return por_inst
+
+
+def coleta_crescimento(db_ifdata, valores_atuais):
+    """Crescimento YoY de ativo e carteira: compara com o mesmo trimestre do ano
+    anterior. Cache incremental em historico/ifdata-valores-cache.json."""
+    if db_ifdata == "indisponível" or not valores_atuais:
+        return {}
+    HIST_DIR.mkdir(exist_ok=True)
+    cache_path = HIST_DIR / "ifdata-valores-cache.json"
+    cache = {}
+    if cache_path.exists():
+        try:
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    def slim(por_inst):
+        return {c: [v.get("Ativo Total"), v.get("Carteira de Crédito")]
+                for c, v in por_inst.items()}
+
+    cache[db_ifdata] = slim(valores_atuais)
+    anomes_yoy = str(int(db_ifdata) - 100)
+    if anomes_yoy not in cache:
+        cache[anomes_yoy] = slim(coleta_valores(anomes_yoy))
+    cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+
+    anterior = cache.get(anomes_yoy, {})
+    cresc = {}
+    for cnpj8, (ativo, carteira) in ((c, v) for c, v in cache[db_ifdata].items()):
+        ant = anterior.get(cnpj8)
+        if not ant:
+            continue
+
+        def pct(atual, antes):
+            # exige base > R$ 1 mi pra não gerar percentuais absurdos sobre base ínfima
+            if isinstance(atual, (int, float)) and isinstance(antes, (int, float)) and antes > 1e6:
+                return round((atual / antes - 1) * 100, 1)
+            return ""
+        cresc[cnpj8] = {"ativo_yoy": pct(ativo, ant[0]), "carteira_yoy": pct(carteira, ant[1])}
+    print(f"  Crescimento YoY ({anomes_yoy} -> {db_ifdata}): {len(cresc)} instituições")
+    return cresc
+
+
+def _resolve_sr_trimestre(rows):
+    """De um cadastro trimestral, resolve {cnpj8: segmento} (herdando do conglomerado)."""
+    por_cod = {r["CodInst"]: r for r in rows}
+    out = {}
+    for r in rows:
+        if r.get("Td") != "I" or not str(r["CodInst"]).isdigit():
+            continue
+        sr = r.get("Sr")
+        if not sr and r.get("CodConglomeradoPrudencial"):
+            cong = por_cod.get(r["CodConglomeradoPrudencial"])
+            sr = cong.get("Sr") if cong else None
+        if sr:
+            out[str(r["CodInst"]).zfill(8)] = sr
+    return out
+
+
+def coleta_migracoes(hoje, db_ifdata):
+    """Histórico de segmento por trimestre desde 2018, com cache incremental.
+    Só baixa trimestres que ainda não estão em historico/ifdata-sr-cache.json."""
+    HIST_DIR.mkdir(exist_ok=True)
+    cache_path = HIST_DIR / "ifdata-sr-cache.json"
+    cache = {"quarters": {}, "nomes": {}}
+    if cache_path.exists():
+        try:
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    alvo = [q for q in _quarters_desde(PRIMEIRO_TRI_SEGMENTACAO, hoje)
+            if q <= db_ifdata] if db_ifdata != "indisponível" else []
+    faltam = [q for q in alvo if q not in cache["quarters"]]
+    if faltam:
+        print(f"  Histórico de segmentação: baixando {len(faltam)} trimestre(s) "
+              f"(só na primeira vez; depois é incremental)...")
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            resultados = list(ex.map(_fetch_ifdata_cadastro, faltam))
+        for anomes, rows in zip(faltam, resultados):
+            if rows:
+                cache["quarters"][anomes] = _resolve_sr_trimestre(rows)
+                for r in rows:
+                    if r.get("Td") == "I" and str(r["CodInst"]).isdigit():
+                        cache["nomes"][str(r["CodInst"]).zfill(8)] = r.get("NomeInstituicao") or ""
+            else:
+                aviso(f"Histórico IF.data: trimestre {anomes} não baixou (tenta de novo na próxima).")
+        cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+
+    quarters = sorted(cache["quarters"])
+    migracoes = []
+    for q1, q2 in zip(quarters, quarters[1:]):
+        a, b = cache["quarters"][q1], cache["quarters"][q2]
+        for cnpj8 in set(a) & set(b):
+            if a[cnpj8] != b[cnpj8]:
+                migracoes.append({
+                    "Trimestre": f"{q2[:4]}-{q2[4:]}",
+                    "CNPJ raiz": cnpj8,
+                    "Nome": cache["nomes"].get(cnpj8, ""),
+                    "De": a[cnpj8], "Para": b[cnpj8],
+                })
+    migracoes.sort(key=lambda m: (m["Trimestre"], m["Nome"]), reverse=True)
+    print(f"  Migrações de segmento desde {PRIMEIRO_TRI_SEGMENTACAO}: {len(migracoes)}")
+    return migracoes
+
+
+def coleta_processos(hoje):
+    ano, mes = hoje.year, hoje.month
+    for _ in range(5):
+        rows = odata("Processos_Autorizacao/versao/v1",
+                     "ProcessosAutorizacaoFuncionamentoEmAberto",
+                     "dataBase", f"{ano}-{mes:02d}")
+        if rows:
+            print(f"  Processos em aberto: {len(rows)} (base {ano}-{mes:02d})")
+            return checa("processos", rows, "Processos em aberto"), f"{ano}-{mes:02d}"
+        mes -= 1
+        if mes == 0:
+            mes, ano = 12, ano - 1
+    aviso("Processos de autorização indisponíveis nesta execução.")
+    return [], "indisponível"
+
+
+def situacao_processo(numero_pe):
+    rows = odata("Processos_Autorizacao/versao/v1", "SituacaoProcessosAutorizacao",
+                 "numeroPE", numero_pe, quote=False)
+    return (rows[0].get("Situacao") or "") if rows else ""
+
+
+def coleta_contatos():
+    contatos = {}
+    for recurso in ("SedesBancoComMultCE", "SedesCooperativas",
+                    "SedesSociedades", "SedesConsorcios"):
+        for r in odata_simples("Instituicoes_em_funcionamento/versao/v1", recurso) or []:
+            bruto = str(r.get("CNPJ") or "").strip()
+            if bruto.isdigit():  # "00000000" é válido (Banco do Brasil)
+                contatos[bruto.zfill(8)] = {"site": (r.get("SITIO_NA_INTERNET") or "").strip(),
+                                            "email": (r.get("E_MAIL") or "").strip()}
+    checa("contatos", list(contatos), "Contatos (site/e-mail)")
+    print(f"  Contatos (site/e-mail): {len(contatos)} CNPJs")
+    return contatos
+
+
+def coleta_pix(hoje):
+    for i in range(8):
+        d = hoje - dt.timedelta(days=i)
+        url = ("https://www.bcb.gov.br/content/estabilidadefinanceira/spi/"
+               f"participantes-spi-{d.strftime('%Y%m%d')}.csv")
+        try:
+            r = requests.get(url, timeout=120, headers=HEADERS)
+        except requests.RequestException:
+            continue
+        if r.ok and ";" in r.text[:200]:
+            rows = list(csv.DictReader(io.StringIO(r.text), delimiter=";"))
+            print(f"  Participantes do Pix: {len(rows)} (CSV de {d.strftime('%d/%m/%Y')})")
+            return checa("pix", rows, "Participantes do Pix"), d.strftime("%d/%m/%Y")
+    aviso("Lista de participantes do Pix indisponível nesta execução.")
+    return [], "indisponível"
+
+
+def coleta_chaves_pix(hoje):
+    """Chaves Pix por participante (ISPB) — snapshot diário, costuma ter defasagem."""
+    url = f"{OLINDA}/Pix_DadosAbertos/versao/v1/odata/ChavesPix(Data=@Data)"
+    for i in range(1, 46):
+        d = (hoje - dt.timedelta(days=i)).isoformat()
+        data = fetch_json(url, {"@Data": f"'{d}'", "$format": "json", "$top": 200000},
+                          tentativas=1, timeout=120)
+        rows = data["value"] if data else None
+        if rows:
+            por_ispb = {}
+            for r in rows:
+                ispb = str(r.get("ISPB") or "").zfill(8)
+                por_ispb[ispb] = por_ispb.get(ispb, 0) + (r.get("qtdChaves") or 0)
+            checa("chaves", list(por_ispb), "Chaves Pix por participante")
+            print(f"  Chaves Pix: {len(por_ispb)} participantes (snapshot {d})")
+            return por_ispb, d
+    aviso("Estatística de chaves Pix indisponível nesta execução.")
+    return {}, "indisponível"
+
+
+def coleta_openfinance():
+    """Diretório oficial de participantes do Open Finance Brasil."""
+    data = fetch_json("https://data.directory.openbankingbrasil.org.br/participants", {})
+    rows = checa("openfinance", data if isinstance(data, list) else [],
+                 "Participantes do Open Finance")
+    print(f"  Open Finance: {len(rows)} organizações no diretório")
+    return rows
+
+
+def descobre_guid_segmentacao():
+    """Descobre o guidLista da página de segmentação (com fallback fixo)."""
+    data = fetch_json("https://www.bcb.gov.br/api/servico/sitebcb/todosConteudosSite", {})
+    try:
+        for item in data.get("conteudo", data) if isinstance(data, dict) else data:
+            if (item.get("identificador") == "segmentacao_modais"
+                    and item.get("tronco") == "estabilidadefinanceira"):
+                return item["guidLista"]
+    except (TypeError, AttributeError, KeyError):
+        pass
+    # estrutura pode variar: busca textual como segunda tentativa
+    if data:
+        m = re.search(r'"identificador"\s*:\s*"segmentacao_modais"[^}]*"guidLista"\s*:\s*"([0-9a-f-]{36})"',
+                      json.dumps(data))
+        if m:
+            return m.group(1)
+    return GUID_SEGMENTACAO_FALLBACK
+
+
+def coleta_segmentacao_oficial():
+    base = "https://www.bcb.gov.br/api/servico/sitebcb"
+    guid = descobre_guid_segmentacao()
+    linhas = []
+    for seg in ("S1", "S2", "S3", "S4", "S5"):
+        data = fetch_json(f"{base}/modaldados",
+                          {"tronco": "estabilidadefinanceira", "guidLista": guid,
+                           "identificador": f"mod_{seg}"})
+        if not data or not data.get("conteudo"):
+            continue
+        html = data["conteudo"][0].get("Conteudo", "")
+        for nome in re.findall(r"<td[^>]*>([^<]+)</td>", html):
+            nome = nome.replace("&#58;", ":").replace("&nbsp;", " ").strip()
+            if nome:
+                linhas.append({"Segmento": seg, "Nome (como publicado)": nome})
+    db = "ver página do BCB"
+    pagina = fetch_json("https://www.bcb.gov.br/api/paginasite/sitebcb/"
+                        "estabilidadefinanceira/regprudencialsegmentacao", {})
+    if pagina:
+        m = re.search(r"data-base de\s*(?:\\n)?\s*<strong>([^<]+)</strong>",
+                      json.dumps(pagina, ensure_ascii=False))
+        if m:
+            db = m.group(1).replace("&nbsp;", " ").replace("​", "").strip()
+    linhas = checa("seg_oficial", linhas, "Segmentação oficial (site BCB)")
+    print(f"  Segmentação oficial (site BCB): {len(linhas)} nomes (data-base {db})")
+    return linhas, db
+
+
+# ------------------------------------------------ cruzamento por nome
+
+_ABREV = {
+    "BI": "BANCO DE INVESTIMENTO", "BM": "BANCO MULTIPLO", "BC": "BANCO COMERCIAL",
+    "AF": "AGENCIA DE FOMENTO", "CH": "COMPANHIA HIPOTECARIA",
+    "CCTVM": "CORRETORA DE CAMBIO TITULOS E VALORES MOBILIARIOS",
+    "CTVM": "CORRETORA DE TITULOS E VALORES MOBILIARIOS",
+    "SCCVM": "SOCIEDADE CORRETORA DE CAMBIO E VALORES MOBILIARIOS",
+    "SCTVM": "SOCIEDADE CORRETORA DE TITULOS E VALORES MOBILIARIOS",
+    "DTVM": "DISTRIBUIDORA DE TITULOS E VALORES MOBILIARIOS",
+    "SCFI": "SOCIEDADE DE CREDITO FINANCIAMENTO E INVESTIMENTO",
+    "SCD": "SOCIEDADE DE CREDITO DIRETO",
+    "SCM": "SOCIEDADE DE CREDITO AO MICROEMPREENDEDOR",
+    "SCI": "SOCIEDADE DE CREDITO IMOBILIARIO",
+    "SEP": "SOCIEDADE DE EMPRESTIMO ENTRE PESSOAS",
+    "CC": "COOPERATIVA DE CREDITO", "IP": "INSTITUICAO DE PAGAMENTO",
+    "APE": "ASSOCIACAO DE POUPANCA E EMPRESTIMO",
+}
+_SUFIXOS = re.compile(r"\b(S[./ ]?A[.]?|LTDA[.]?|EIRELI|ME)\b\.?")
+_STOPWORDS = {"DE", "DO", "DA", "DOS", "DAS", "E"}
+
+
+def _normaliza_nome(nome):
+    n = unicodedata.normalize("NFKD", nome.upper()).encode("ascii", "ignore").decode()
+    n = _SUFIXOS.sub(" ", n)
+    n = re.sub(r"[^A-Z0-9 ]", " ", n)
+    palavras = []
+    for p in n.split():
+        for token in _ABREV.get(p, p).split():
+            if token not in _STOPWORDS:
+                palavras.append(token)
+    return " ".join(palavras)
+
+
+def cruza_segmentacao(seg_oficial, ativas):
+    idx_exato, tokens_ent = {}, []
+    for e in ativas:
+        norm = _normaliza_nome(e["nome"])
+        idx_exato.setdefault(norm, []).append(e)
+        tokens_ent.append((set(norm.split()), norm, e))
+
+    mapa, nao_cruzados = {}, []
+    for item in seg_oficial:
+        nome_of, seg = item["Nome (como publicado)"], item["Segmento"]
+        alvo = _normaliza_nome(nome_of)
+        alvo_tokens = set(alvo.split())
+        casados = idx_exato.get(alvo, [])
+        if not casados and len(alvo_tokens) >= 2:
+            pref = [e for toks, norm, e in tokens_ent
+                    if norm.startswith(alvo + " ") or alvo.startswith(norm + " ")]
+            if len(pref) == 1:
+                casados = pref
+            elif not pref:
+                sub = [e for toks, norm, e in tokens_ent if alvo_tokens <= toks]
+                if len(sub) == 1:
+                    casados = sub
+        if casados:
+            for e in casados:
+                if e["cnpj8"]:
+                    mapa[e["cnpj8"]] = seg
+        else:
+            candidatos = sorted(
+                (e for toks, norm, e in tokens_ent if len(alvo_tokens & toks) >= 2),
+                key=lambda e: -len(alvo_tokens & set(_normaliza_nome(e["nome"]).split())))[:3]
+            nao_cruzados.append({
+                "Segmento": seg,
+                "Nome (como publicado)": nome_of,
+                "Candidatos prováveis no cadastro":
+                    " | ".join(f"{c['nome']} ({c['cnpj8']})" for c in candidatos) or "—",
+                "Observação": "pode ser nome de conglomerado (não de entidade individual)"
+                              if len(alvo_tokens) == 1 else "",
+            })
+    return mapa, nao_cruzados
+
+
+# ---------------------------------------------------------------- transformações
+
+def fmt_cnpj14(c):
+    c = str(c or "").strip()
+    if len(c) == 14 and c.isdigit():
+        return f"{c[:2]}.{c[2:5]}.{c[5:8]}/{c[8:12]}-{c[12:]}"
+    return c
+
+
+def milhoes(valor):
+    return round(valor / 1e6, 1) if isinstance(valor, (int, float)) else ""
+
+
+def indice_ifdata(ifdata_rows):
+    por_cnpj8, por_cod = {}, {}
+    for r in ifdata_rows:
+        por_cod[r["CodInst"]] = r
+        if r.get("Td") == "I" and str(r["CodInst"]).isdigit():
+            por_cnpj8[str(r["CodInst"]).zfill(8)] = r
+    return por_cnpj8, por_cod
+
+
+def seg_prudencial(row_if, por_cod):
+    if not row_if:
+        return "", ""
+    sr = row_if.get("Sr")
+    if not sr and row_if.get("CodConglomeradoPrudencial"):
+        cong = por_cod.get(row_if["CodConglomeradoPrudencial"])
+        if cong:
+            sr = cong.get("Sr")
+    return sr or "", row_if.get("Tcb") or ""
+
+
+SITUACOES_AUTORIZADAS = {"Autorizada em Atividade", "Autorizada sem Atividade"}
+SITUACOES_REGIME_ESPECIAL = {
+    "Em Intervenção", "Em Liquidação Extrajudicial", "Em Liquidação Ordinária",
+    "Em Administração Especial Temporária", "Em Falência", "Paralisada",
+}
+MODALIDADE_PIX = {"PDCT": "Provedor de conta transacional",
+                  "LESP": "Liquidante especial", "GOVE": "Ente governamental"}
+TIPO_PIX = {"DRCT": "Direto", "IDRT": "Indireto"}
+
+
+def entidades_ativas(entidades):
+    out = []
+    for e in entidades:
+        if e.get("descricaoTipoSituacaoPessoaJuridica") not in SITUACOES_AUTORIZADAS:
+            continue
+        bruto = str(e.get("codigoCNPJ8") or "").strip()
+        # CNPJ8 vazio fica vazio: zfill viraria "00000000" e colidiria com o Banco do Brasil
+        out.append({"cnpj8": bruto.zfill(8) if bruto.isdigit() else "",
+                    "nome": e.get("nomeEntidadeInteresse") or "", "raw": e})
+    return out
+
+
+def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
+                      valores, pix_map, chaves, of_cnpjs, cresc):
+    linhas = []
+    for a in ativas:
+        e, cnpj8 = a["raw"], a["cnpj8"]
+        row_if = por_cnpj8.get(cnpj8)
+        sr, tcb = seg_prudencial(row_if, por_cod)
+        ct = contatos.get(cnpj8, {})
+        val = valores.get(cnpj8, {})
+        cr = cresc.get(cnpj8, {})
+        pix = pix_map.get(cnpj8)
+        tipo = e.get("descricaoTipoEntidadeSupervisionada") or ""
+        linhas.append({
+            "CNPJ": fmt_cnpj14(e.get("codigoCNPJ14")),
+            "CNPJ raiz": cnpj8,
+            "Nome": a["nome"],
+            "Nome fantasia": e.get("nomeFantasia") or "",
+            "Sigla": e.get("siglaDaPessoaJuridica") or "",
+            "Tipo de entidade (BCB)": tipo,
+            "Situação": e.get("descricaoTipoSituacaoPessoaJuridica") or "",
+            "Segmento individual (lista oficial)": mapa_oficial.get(cnpj8, ""),
+            "Segmento do conglomerado (IF.data)": sr,
+            "Tipo consolidado (Tcb)": tcb,
+            "Fit Matera (heurística)": fit_matera(tipo),
+            "Ativo total (R$ mi)": milhoes(val.get("Ativo Total")),
+            "Ativo YoY (%)": cr.get("ativo_yoy", ""),
+            "Carteira de crédito (R$ mi)": milhoes(val.get("Carteira de Crédito")),
+            "Carteira YoY (%)": cr.get("carteira_yoy", ""),
+            "Patrimônio líquido (R$ mi)": milhoes(val.get("Patrimônio Líquido")),
+            "Lucro líquido (R$ mi)": milhoes(val.get("Lucro Líquido")),
+            "Chaves Pix (qtd)": chaves.get(cnpj8, ""),
+            "Participa do Pix": "Sim" if pix else "",
+            "Modalidade Pix": MODALIDADE_PIX.get((pix or {}).get("modalidadeParticipacaoPix"),
+                                                 (pix or {}).get("modalidadeParticipacaoPix", "")),
+            "Open Finance": "Sim" if cnpj8 in of_cnpjs else "",
+            "Atividade (IF.data)": (row_if or {}).get("Atividade") or "",
+            "Conglomerado prudencial": (row_if or {}).get("CodConglomeradoPrudencial") or "",
+            "CNPJ raiz do líder": (row_if or {}).get("CnpjInstituicaoLider") or "",
+            "Natureza jurídica": e.get("descricaoNaturezaJuridica") or "",
+            "UF": e.get("nomeDaUnidadeFederativa") or "",
+            "Município": e.get("nomeDoMunicipio") or "",
+            "Site": ct.get("site", ""),
+            "E-mail": ct.get("email", ""),
+        })
+    linhas.sort(key=lambda x: (x["Segmento do conglomerado (IF.data)"] or "ZZ", x["Nome"]))
+    return linhas
+
+
+def monta_processos(processos):
+    return [{
+        "Nº do processo (PE)": p.get("NumeroPE"),
+        "Interessado": p.get("NomeInteressado") or "",
+        "CNPJ raiz": p.get("CNPJInteressado") or "",
+        "Segmento pretendido": p.get("SegmentoPretendido") or "",
+        "Fit Matera (heurística)": fit_matera(p.get("SegmentoPretendido")),
+        "Data do protocolo": p.get("DataProtocolo") or "",
+        "Data-base": p.get("DataBase") or "",
+    } for p in processos]
+
+
+def monta_pix(pix_rows, cnpj8_autorizadas, chaves):
+    linhas = []
+    for r in pix_rows:
+        cnpj8 = str(r.get("participante") or "").zfill(8)
+        linhas.append({
+            "CNPJ": fmt_cnpj14(r.get("cnpj")),
+            "CNPJ raiz": cnpj8,
+            "Nome": r.get("nomeParticipante") or "",
+            "Modalidade": MODALIDADE_PIX.get(r.get("modalidadeParticipacaoPix"),
+                                             r.get("modalidadeParticipacaoPix", "")),
+            "Tipo no SPI": TIPO_PIX.get(r.get("tipoParticipanteSpi"),
+                                        r.get("tipoParticipanteSpi", "")),
+            "Chaves Pix (qtd)": chaves.get(cnpj8, ""),
+            "Início da operação": (r.get("dataHoraInicioOperacaoSpi") or "")[:10],
+            "Autorizada BCB?": "Sim" if cnpj8 in cnpj8_autorizadas else "Não localizada no cadastro",
+        })
+    linhas.sort(key=lambda x: (-(x["Chaves Pix (qtd)"] or 0)
+                               if isinstance(x["Chaves Pix (qtd)"], (int, float)) else 0,
+                               x["Nome"]))
+    return linhas
+
+
+def monta_openfinance(of_rows, cnpj8_autorizadas):
+    linhas = []
+    for r in of_rows:
+        cnpj8 = str(r.get("RegistrationId") or "").strip().zfill(8)
+        linhas.append({
+            "CNPJ": fmt_cnpj14(r.get("RegistrationNumber")),
+            "CNPJ raiz": cnpj8,
+            "Organização": r.get("OrganisationName") or "",
+            "Status no diretório": r.get("Status") or "",
+            "Autorizada BCB?": "Sim" if cnpj8 in cnpj8_autorizadas else "Não localizada no cadastro",
+        })
+    linhas.sort(key=lambda x: x["Organização"])
+    return linhas
+
+
+def monta_regimes_especiais(entidades):
+    linhas = []
+    for e in entidades:
+        sit = e.get("descricaoTipoSituacaoPessoaJuridica") or ""
+        if sit in SITUACOES_REGIME_ESPECIAL:
+            linhas.append({
+                "CNPJ": fmt_cnpj14(e.get("codigoCNPJ14")),
+                "CNPJ raiz": str(e.get("codigoCNPJ8") or "").zfill(8),
+                "Nome": e.get("nomeEntidadeInteresse") or "",
+                "Tipo de entidade (BCB)": e.get("descricaoTipoEntidadeSupervisionada") or "",
+                "Situação": sit,
+                "UF": e.get("nomeDaUnidadeFederativa") or "",
+                "Município": e.get("nomeDoMunicipio") or "",
+            })
+    linhas.sort(key=lambda x: (x["Situação"], x["Nome"]))
+    return linhas
+
+
+def monta_cooperativas(coops, por_cnpj8, por_cod):
+    linhas = []
+    for c in coops:
+        if c.get("descricaoTipoSituacaoPessoaJuridica") not in SITUACOES_AUTORIZADAS:
+            continue
+        cnpj8 = str(c.get("codigoCNPJ8") or "").zfill(8)
+        sr, tcb = seg_prudencial(por_cnpj8.get(cnpj8), por_cod)
+        linhas.append({
+            "CNPJ": fmt_cnpj14(c.get("codigoCNPJ14")),
+            "CNPJ raiz": cnpj8,
+            "Nome": c.get("nomeEntidadeInteresse") or "",
+            "Nome fantasia": c.get("nomeFantasia") or "",
+            "Classe": c.get("descricaoClasseCooperativa") or "",
+            "Tipo": c.get("descricaoTipoCooperativa") or "",
+            "Categoria": c.get("descricaoCategoriaCooperativa") or "",
+            "Segmento do conglomerado (IF.data)": sr,
+            "Tipo consolidado (Tcb)": tcb,
+            "Situação": c.get("descricaoTipoSituacaoPessoaJuridica") or "",
+            "UF": c.get("nomeDaUnidadeFederativa") or "",
+            "Município": c.get("nomeDoMunicipio") or "",
+        })
+    linhas.sort(key=lambda x: x["Nome"])
+    return linhas
+
+
+def monta_conglomerados(ativas, por_cnpj8, por_cod, valores):
+    """Visão agregada por conglomerado prudencial (grupos com 2+ instituições ativas)."""
+    grupos = {}
+    for a in ativas:
+        row_if = por_cnpj8.get(a["cnpj8"])
+        cod = (row_if or {}).get("CodConglomeradoPrudencial")
+        if cod:
+            grupos.setdefault(cod, []).append(a)
+    linhas = []
+    for cod, membros in grupos.items():
+        if len(membros) < 2:
+            continue
+        cong = por_cod.get(cod, {})
+        ativo = sum(v for m in membros
+                    if isinstance((v := valores.get(m["cnpj8"], {}).get("Ativo Total")), (int, float)))
+        nomes = sorted(m["nome"] for m in membros)
+        lider_cnpj = ""
+        for m in membros:
+            lider_cnpj = (por_cnpj8.get(m["cnpj8"]) or {}).get("CnpjInstituicaoLider") or lider_cnpj
+        linhas.append({
+            "Conglomerado (IF.data)": (cong.get("NomeInstituicao") or "").replace(" - PRUDENCIAL", ""),
+            "Código": cod,
+            "Segmento": cong.get("Sr") or "",
+            "Instituições ativas no grupo": len(membros),
+            "Ativo somado dos membros (R$ mi)": milhoes(ativo) if ativo else "",
+            "CNPJ raiz do líder": lider_cnpj,
+            "Membros": "; ".join(nomes[:6]) + (f" (+{len(nomes)-6})" if len(nomes) > 6 else ""),
+        })
+    linhas.sort(key=lambda x: -(x["Ativo somado dos membros (R$ mi)"] or 0)
+                if isinstance(x["Ativo somado dos membros (R$ mi)"], (int, float)) else 0)
+    return linhas
+
+
+def _dias_desde(data_str, hoje):
+    """'DD/MM/AAAA' -> dias corridos até hoje (ou None)."""
+    try:
+        d = dt.datetime.strptime(data_str.strip(), "%d/%m/%Y").date()
+        return (hoje - d).days
+    except (ValueError, AttributeError):
+        return None
+
+
+def registra_encerrados(encerrados_novos):
+    """Acumula processos que saíram da análise em historico/processos-encerrados.json."""
+    path = HIST_DIR / "processos-encerrados.json"
+    hist = []
+    if path.exists():
+        try:
+            hist = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass
+    vistos = {h["pe"] for h in hist}
+    hist += [e for e in encerrados_novos if e["pe"] not in vistos]
+    path.write_text(json.dumps(hist, ensure_ascii=False), encoding="utf-8")
+    return hist
+
+
+def monta_fila(processos, encerrados, hoje):
+    """Estatísticas da fila de autorização por segmento pretendido."""
+    fila, desfecho = {}, {}
+    for p in processos:
+        seg = p.get("SegmentoPretendido") or "(não informado)"
+        idade = _dias_desde(p.get("DataProtocolo") or "", hoje)
+        fila.setdefault(seg, []).append(idade)
+    for e in encerrados:
+        seg = e.get("segmento") or "(não informado)"
+        dias = None
+        if e.get("protocolo") and e.get("saida"):
+            try:
+                d0 = dt.datetime.strptime(e["protocolo"], "%d/%m/%Y").date()
+                d1 = dt.date.fromisoformat(e["saida"])
+                dias = (d1 - d0).days
+            except ValueError:
+                pass
+        desfecho.setdefault(seg, []).append(dias)
+
+    linhas = []
+    for seg in sorted(set(fila) | set(desfecho)):
+        idades = [i for i in fila.get(seg, []) if i is not None]
+        tempos = [t for t in desfecho.get(seg, []) if t is not None]
+        linhas.append({
+            "Segmento pretendido": seg,
+            "Em análise (qtd)": len(fila.get(seg, [])),
+            "Idade média da fila (dias)": round(sum(idades) / len(idades)) if idades else "",
+            "Desfechos monitorados (qtd)": len(desfecho.get(seg, [])),
+            "Tempo médio até desfecho (dias)": round(sum(tempos) / len(tempos)) if tempos else "",
+        })
+    linhas.sort(key=lambda x: -x["Em análise (qtd)"])
+    tot_idades = [i for v in fila.values() for i in v if i is not None]
+    linhas.insert(0, {
+        "Segmento pretendido": "TOTAL",
+        "Em análise (qtd)": sum(len(v) for v in fila.values()),
+        "Idade média da fila (dias)": round(sum(tot_idades) / len(tot_idades)) if tot_idades else "",
+        "Desfechos monitorados (qtd)": len(encerrados),
+        "Tempo médio até desfecho (dias)": "",
+    })
+    return linhas
+
+
+def monta_visao_geral(autorizadas, proc, pix_linhas, of_linhas, regimes,
+                      migracoes, db_ifdata, hoje, por_cnpj8):
+    """Aba-capa: números-síntese e rankings prontos."""
+    v = []
+
+    def bloco(nome, itens):
+        v.extend({"Bloco": nome, "Indicador": i, "Valor": val} for i, val in itens)
+
+    ult_tri = migracoes[0]["Trimestre"] if migracoes else ""
+    bloco("Números-chave", [
+        ("Instituições autorizadas", len(autorizadas)),
+        ("Pedidos de autorização em análise", len(proc)),
+        ("Participantes do Pix", len(pix_linhas)),
+        ("Organizações no Open Finance", len(of_linhas)),
+        ("Instituições em regime especial", len(regimes)),
+        (f"Migrações de segmento no último tri ({ult_tri})",
+         sum(1 for m in migracoes if m["Trimestre"] == ult_tri)),
+    ])
+
+    seg_count = {}
+    for a in autorizadas:
+        seg_count[a["Segmento do conglomerado (IF.data)"] or "(sem)"] = \
+            seg_count.get(a["Segmento do conglomerado (IF.data)"] or "(sem)", 0) + 1
+    bloco("Autorizadas por segmento (IF.data)",
+          sorted(seg_count.items(), key=lambda x: x[0]))
+
+    tipo_count = {}
+    for a in autorizadas:
+        t = a["Tipo de entidade (BCB)"] or "(sem tipo)"
+        tipo_count[t] = tipo_count.get(t, 0) + 1
+    bloco("Autorizadas por tipo (top 10)",
+          sorted(tipo_count.items(), key=lambda x: -x[1])[:10])
+
+    com_ativo = [a for a in autorizadas if isinstance(a["Ativo total (R$ mi)"], (int, float))]
+    bloco("Top 15 por ativo total (R$ mi)",
+          [(a["Nome"], a["Ativo total (R$ mi)"])
+           for a in sorted(com_ativo, key=lambda x: -x["Ativo total (R$ mi)"])[:15]])
+
+    com_chaves = [a for a in autorizadas if isinstance(a["Chaves Pix (qtd)"], (int, float))]
+    bloco("Top 15 em chaves Pix",
+          [(a["Nome"], int(a["Chaves Pix (qtd)"]))
+           for a in sorted(com_chaves, key=lambda x: -x["Chaves Pix (qtd)"])[:15]])
+
+    cresc = [a for a in autorizadas
+             if isinstance(a["Ativo YoY (%)"], (int, float))
+             and isinstance(a["Ativo total (R$ mi)"], (int, float))
+             and a["Ativo total (R$ mi)"] >= 100]  # corte: ativo >= R$ 100 mi
+    bloco("Top 15 crescimento do ativo YoY % (ativo ≥ R$ 100 mi)",
+          [(a["Nome"], a["Ativo YoY (%)"])
+           for a in sorted(cresc, key=lambda x: -x["Ativo YoY (%)"])[:15]])
+
+    inicio_ano = {}
+    for a in autorizadas:
+        row = por_cnpj8.get(a["CNPJ raiz"])
+        di = (row or {}).get("DataInicioAtividade")
+        if di and str(di)[:4].isdigit():
+            ano = int(str(di)[:4])
+            if ano >= hoje.year - 7:
+                inicio_ano[ano] = inicio_ano.get(ano, 0) + 1
+    bloco("Início de atividade por ano (últimos 8 anos, IF.data)",
+          sorted(inicio_ano.items()))
+    return v
+
+
+# ---------------------------------------------------------------- histórico / novidades
+
+def estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod, processos,
+                 pix_rows, of_rows, db_seg_oficial):
+    return {
+        "data": hoje.isoformat(),
+        "db_seg_oficial": db_seg_oficial,
+        "autorizadas": {
+            (a["cnpj8"] or f"id:{a['raw'].get('codigoIdentificadorBacen', a['nome'])}"): {
+                "nome": a["nome"],
+                "tipo": a["raw"].get("descricaoTipoEntidadeSupervisionada") or "",
+                "seg_oficial": mapa_oficial.get(a["cnpj8"], ""),
+                "seg_ifdata": seg_prudencial(por_cnpj8.get(a["cnpj8"]), por_cod)[0],
+            } for a in ativas},
+        "processos": {str(p.get("NumeroPE")): {
+            "nome": p.get("NomeInteressado") or "",
+            "segmento": p.get("SegmentoPretendido") or "",
+            "protocolo": p.get("DataProtocolo") or "",
+        } for p in processos},
+        "pix": sorted({str(r.get("participante") or "").zfill(8) for r in pix_rows}),
+        "openfinance": sorted({str(r.get("RegistrationId") or "").strip().zfill(8)
+                               for r in of_rows}),
+    }
+
+
+def carrega_estado_anterior(hoje):
+    HIST_DIR.mkdir(exist_ok=True)
+    anteriores = sorted(p for p in HIST_DIR.glob("estado-*.json")
+                        if p.stem != f"estado-{hoje.isoformat()}")
+    if not anteriores:
+        return None
+    try:
+        return json.loads(anteriores[-1].read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
+    """Devolve (linhas da aba, processos encerrados desde a execução anterior)."""
+    if anterior is None:
+        return [{"Categoria": "Primeira execução",
+                 "Item": "Sem base de comparação",
+                 "Detalhe": "A partir da próxima execução, esta aba mostra o que mudou: "
+                            "novas autorizadas, cancelamentos, mudanças de segmento, novos "
+                            "pedidos em análise, entradas/saídas do Pix e do Open Finance."}], []
+    linhas, encerrados_novos = [], []
+    ref = f"comparado com {anterior.get('data', '?')}"
+
+    if anterior.get("db_seg_oficial") != estado["db_seg_oficial"]:
+        linhas.append({"Categoria": "Lista oficial de segmentação ATUALIZADA",
+                       "Item": f"data-base mudou: {anterior.get('db_seg_oficial')} → "
+                               f"{estado['db_seg_oficial']}",
+                       "Detalhe": "O BCB republicou a lista S1-S5 — confira mudanças de segmento abaixo."})
+    for m in AVISOS:
+        linhas.append({"Categoria": "Fonte com problema", "Item": m, "Detalhe": ""})
+
+    atu, ant = estado["autorizadas"], anterior.get("autorizadas", {})
+    situacao_hoje = {str(e.get("codigoCNPJ8") or "").zfill(8):
+                     e.get("descricaoTipoSituacaoPessoaJuridica") or "?" for e in entidades}
+    for c in sorted(set(atu) - set(ant)):
+        linhas.append({"Categoria": "Nova autorizada", "Item": atu[c]["nome"],
+                       "Detalhe": f"{atu[c]['tipo']} (CNPJ raiz {c})"})
+    for c in sorted(set(ant) - set(atu)):
+        linhas.append({"Categoria": "Deixou de ser autorizada", "Item": ant[c]["nome"],
+                       "Detalhe": f"situação atual: {situacao_hoje.get(c, 'não consta mais no cadastro')}"})
+    if fontes_ok.get("seg_oficial"):
+        for c in sorted(set(atu) & set(ant)):
+            de, para = ant[c].get("seg_oficial", ""), atu[c]["seg_oficial"]
+            if de and para and de != para:
+                linhas.append({"Categoria": "Mudança de segmento (lista oficial)",
+                               "Item": atu[c]["nome"], "Detalhe": f"{de} → {para}"})
+    if fontes_ok.get("ifdata"):
+        for c in sorted(set(atu) & set(ant)):
+            de, para = ant[c].get("seg_ifdata", ""), atu[c]["seg_ifdata"]
+            if de and para and de != para:
+                linhas.append({"Categoria": "Mudança de segmento (IF.data)",
+                               "Item": atu[c]["nome"], "Detalhe": f"{de} → {para}"})
+
+    if fontes_ok.get("processos"):
+        proc_atu, proc_ant = estado["processos"], anterior.get("processos", {})
+        for pe in sorted(set(proc_atu) - set(proc_ant)):
+            linhas.append({"Categoria": "Novo pedido em análise", "Item": proc_atu[pe]["nome"],
+                           "Detalhe": f"{proc_atu[pe]['segmento']} (PE {pe})"})
+        for i, pe in enumerate(sorted(set(proc_ant) - set(proc_atu))):
+            fim = situacao_processo(pe) if i < 40 else ""
+            linhas.append({"Categoria": "Pedido saiu da análise", "Item": proc_ant[pe]["nome"],
+                           "Detalhe": f"situação: {fim or 'consultar PE ' + pe} "
+                                      f"({proc_ant[pe]['segmento']})"})
+            encerrados_novos.append({"pe": pe, "nome": proc_ant[pe]["nome"],
+                                     "segmento": proc_ant[pe]["segmento"],
+                                     "protocolo": proc_ant[pe].get("protocolo", ""),
+                                     "saida": hoje.isoformat(), "situacao": fim})
+
+    nomes = {c: atu.get(c, {}).get("nome", c) for c in set(atu) | set(ant)}
+    if fontes_ok.get("pix"):
+        pix_atu, pix_ant = set(estado["pix"]), set(anterior.get("pix", []))
+        for c in sorted(pix_atu - pix_ant):
+            linhas.append({"Categoria": "Novo participante do Pix",
+                           "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
+        for c in sorted(pix_ant - pix_atu):
+            linhas.append({"Categoria": "Saiu do Pix",
+                           "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
+    if fontes_ok.get("openfinance"):
+        of_atu = set(estado["openfinance"])
+        of_ant = set(anterior.get("openfinance", of_atu))  # 1ª vez com OF: não gera falso "novo"
+        for c in sorted(of_atu - of_ant):
+            linhas.append({"Categoria": "Entrou no Open Finance",
+                           "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
+        for c in sorted(of_ant - of_atu):
+            linhas.append({"Categoria": "Saiu do Open Finance",
+                           "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
+
+    if not linhas:
+        linhas.append({"Categoria": "Sem novidades", "Item": ref, "Detalhe": ""})
+    else:
+        linhas.insert(0, {"Categoria": "Referência", "Item": ref,
+                          "Detalhe": f"{len(linhas)} mudanças detectadas"})
+    return linhas, encerrados_novos
+
+
+def escreve_resumo_txt(caminho, novidades, hoje):
+    """Resumo em texto corrido, pronto pra colar no Teams / newsletter de MI."""
+    grupos = {}
+    ref = ""
+    for n in novidades:
+        cat = n["Categoria"]
+        if cat == "Referência":
+            ref = n["Item"]
+            continue
+        grupos.setdefault(cat, []).append(n)
+    partes = [f"RADAR BACEN — {hoje.strftime('%d/%m/%Y')}" + (f" ({ref})" if ref else ""), ""]
+    if not grupos or set(grupos) <= {"Primeira execução", "Sem novidades"}:
+        partes.append("Sem novidades desde a última execução."
+                      if "Sem novidades" in grupos else
+                      "Primeira execução — o radar passa a comparar a partir da próxima.")
+    for cat, itens in grupos.items():
+        if cat in ("Primeira execução", "Sem novidades"):
+            continue
+        partes.append(f"{cat.upper()} ({len(itens)}):")
+        for n in itens:
+            det = f" — {n['Detalhe']}" if n.get("Detalhe") else ""
+            partes.append(f"  • {n['Item']}{det}")
+        partes.append("")
+    partes.append("Fonte: dados abertos do Banco Central do Brasil. "
+                  "Detalhes na planilha mapeamento-bacen.")
+    caminho.write_text("\n".join(partes), encoding="utf-8")
+
+
+# ---------------------------------------------------------------- dashboard HTML
+
+def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes,
+                      migracoes, novidades, fila, meta):
+    """Dashboard estático auto-contido (sem internet, sem servidor) — abre no navegador."""
+    esc = html_mod.escape
+
+    def barras(pares, unidade="", cor="#2E75B6"):
+        pares = [(n, v) for n, v in pares if isinstance(v, (int, float))]
+        if not pares:
+            return "<p class='vazio'>sem dados nesta execução</p>"
+        mx = max(v for _, v in pares) or 1
+        out = []
+        for nome, valor in pares:
+            w = max(1, round(valor / mx * 100))
+            num = f"{valor:,.0f}".replace(",", ".") + unidade
+            out.append(
+                f"<div class='linha'><div class='rotulo' title='{esc(str(nome))}'>{esc(str(nome))}</div>"
+                f"<div class='trilha'><div class='barra' style='width:{w}%;background:{cor}'></div></div>"
+                f"<div class='num'>{num}</div></div>")
+        return "".join(out)
+
+    seg_count = {}
+    for a in autorizadas:
+        s = a["Segmento do conglomerado (IF.data)"] or "sem"
+        seg_count[s] = seg_count.get(s, 0) + 1
+    tipo_count = {}
+    for a in autorizadas:
+        t = a["Tipo de entidade (BCB)"] or "(sem tipo)"
+        tipo_count[t] = tipo_count.get(t, 0) + 1
+    com_ativo = sorted((a for a in autorizadas
+                        if isinstance(a["Ativo total (R$ mi)"], (int, float))),
+                       key=lambda x: -x["Ativo total (R$ mi)"])[:15]
+    com_chaves = sorted((a for a in autorizadas
+                         if isinstance(a["Chaves Pix (qtd)"], (int, float))),
+                        key=lambda x: -x["Chaves Pix (qtd)"])[:15]
+    cresc = sorted((a for a in autorizadas
+                    if isinstance(a["Ativo YoY (%)"], (int, float))
+                    and isinstance(a["Ativo total (R$ mi)"], (int, float))
+                    and a["Ativo total (R$ mi)"] >= 100),
+                   key=lambda x: -x["Ativo YoY (%)"])[:15]
+
+    ult_tri = migracoes[0]["Trimestre"] if migracoes else ""
+    mig_tri = [m for m in migracoes if m["Trimestre"] == ult_tri][:15]
+    novidades_reais = [n for n in novidades
+                       if n["Categoria"] not in ("Referência", "Primeira execução", "Sem novidades")]
+
+    kpis = [("Autorizadas", len(autorizadas)), ("Em autorização", len(proc)),
+            ("Participantes Pix", len(pix_linhas)), ("Open Finance", len(of_linhas)),
+            ("Regimes especiais", len(regimes)),
+            ("Novidades", len(novidades_reais))]
+    kpi_html = "".join(f"<div class='kpi'><div class='kpi-num'>{v}</div>"
+                       f"<div class='kpi-rotulo'>{esc(n)}</div></div>" for n, v in kpis)
+
+    mig_html = "".join(f"<tr><td>{esc(m['Nome'])}</td><td class='c'>{m['De']}</td>"
+                       f"<td class='c'>→</td><td class='c'>{m['Para']}</td></tr>"
+                       for m in mig_tri) or "<tr><td>sem migrações no último trimestre</td></tr>"
+    nov_html = "".join(f"<tr><td>{esc(n['Categoria'])}</td><td>{esc(n['Item'])}</td>"
+                       f"<td>{esc(n.get('Detalhe') or '')}</td></tr>"
+                       for n in novidades_reais[:30]) or \
+               "<tr><td colspan='3'>sem novidades desde a última execução</td></tr>"
+    fila_html = "".join(
+        f"<tr><td>{esc(str(f['Segmento pretendido']))}</td><td class='c'>{f['Em análise (qtd)']}</td>"
+        f"<td class='c'>{f['Idade média da fila (dias)']}</td>"
+        f"<td class='c'>{f['Desfechos monitorados (qtd)']}</td>"
+        f"<td class='c'>{f['Tempo médio até desfecho (dias)']}</td></tr>" for f in fila)
+
+    css = """
+    :root{color-scheme:light dark}
+    body{font-family:'Segoe UI',system-ui,sans-serif;margin:0;background:#f4f6f9;color:#1a2733}
+    @media (prefers-color-scheme:dark){body{background:#12181f;color:#dde5ec}
+      .card{background:#1b232c!important;box-shadow:none!important}
+      .kpi{background:#1b232c!important}.trilha{background:#2a3540!important}
+      td,th{border-color:#2a3540!important}}
+    header{background:#1F4E79;color:#fff;padding:18px 28px}
+    header h1{margin:0;font-size:20px}header p{margin:4px 0 0;opacity:.85;font-size:12px}
+    main{max-width:1180px;margin:20px auto;padding:0 16px;display:grid;
+         grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
+    .card{background:#fff;border-radius:10px;padding:16px 18px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+    .card.full{grid-column:1/-1}
+    h2{font-size:14px;margin:0 0 12px;color:#2E75B6;text-transform:uppercase;letter-spacing:.4px}
+    .kpis{display:flex;flex-wrap:wrap;gap:12px;grid-column:1/-1}
+    .kpi{flex:1;min-width:130px;background:#fff;border-radius:10px;padding:14px;text-align:center;
+         box-shadow:0 1px 4px rgba(0,0,0,.08)}
+    .kpi-num{font-size:26px;font-weight:700;color:#1F4E79}
+    @media (prefers-color-scheme:dark){.kpi-num{color:#7fb3e3}}
+    .kpi-rotulo{font-size:11px;opacity:.75;margin-top:2px}
+    .linha{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:12px}
+    .rotulo{width:44%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .trilha{flex:1;background:#e6ecf2;border-radius:4px;height:14px}
+    .barra{height:14px;border-radius:4px}
+    .num{width:84px;text-align:right;font-variant-numeric:tabular-nums}
+    table{width:100%;border-collapse:collapse;font-size:12px}
+    td,th{padding:5px 8px;border-bottom:1px solid #e6ecf2;text-align:left}
+    th{color:#2E75B6;font-size:11px;text-transform:uppercase}
+    td.c{text-align:center}.vazio{font-size:12px;opacity:.6}
+    footer{max-width:1180px;margin:8px auto 28px;padding:0 16px;font-size:11px;opacity:.65}
+    """
+    seg_ordem = [("S1", seg_count.get("S1", 0)), ("S2", seg_count.get("S2", 0)),
+                 ("S3", seg_count.get("S3", 0)), ("S4", seg_count.get("S4", 0)),
+                 ("S5", seg_count.get("S5", 0)), ("sem", seg_count.get("sem", 0))]
+    html = f"""<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Radar BACEN — {meta['gerado_em']}</title><style>{css}</style></head><body>
+<header><h1>Radar BACEN — mapeamento de mercado</h1>
+<p>Gerado em {meta['gerado_em']} · cadastro {meta['db_entidades']} · IF.data {meta['db_ifdata']} ·
+lista oficial {esc(meta['db_seg_oficial'])} · Pix {meta['db_pix']} · fonte: dados abertos BCB</p></header>
+<main>
+<div class="kpis">{kpi_html}</div>
+<div class="card"><h2>Autorizadas por segmento (IF.data)</h2>{barras(seg_ordem)}</div>
+<div class="card"><h2>Autorizadas por tipo (top 10)</h2>
+{barras(sorted(tipo_count.items(), key=lambda x: -x[1])[:10], cor="#5B9BD5")}</div>
+<div class="card"><h2>Top 15 — ativo total (R$ mi)</h2>
+{barras([(a['Nome'], a['Ativo total (R$ mi)']) for a in com_ativo], cor="#1F4E79")}</div>
+<div class="card"><h2>Top 15 — chaves Pix</h2>
+{barras([(a['Nome'], a['Chaves Pix (qtd)']) for a in com_chaves], cor="#2aa876")}</div>
+<div class="card"><h2>Top 15 — crescimento do ativo YoY % (ativo ≥ R$ 100 mi)</h2>
+{barras([(a['Nome'], a['Ativo YoY (%)']) for a in cresc], unidade="%", cor="#c47f2a")}</div>
+<div class="card"><h2>Migrações de segmento — {esc(ult_tri) or 'último tri'}</h2>
+<table>{mig_html}</table></div>
+<div class="card full"><h2>Fila de autorização por segmento pretendido</h2>
+<table><tr><th>Segmento</th><th>Em análise</th><th>Idade média (dias)</th>
+<th>Desfechos monitorados</th><th>Tempo médio (dias)</th></tr>{fila_html}</table></div>
+<div class="card full"><h2>Novidades desde a última execução</h2>
+<table><tr><th>Categoria</th><th>Instituição</th><th>Detalhe</th></tr>{nov_html}</table></div>
+</main>
+<footer>Uso interno Matera · dados declaratórios ao BCB (licença ODbL) · planilha completa:
+mapeamento-bacen-*.xlsx nesta mesma pasta</footer></body></html>"""
+    caminho.write_text(html, encoding="utf-8")
+
+
+# ---------------------------------------------------------------- dicionário
+
+TCB_LEGENDA = [
+    ("B1", "Banco comercial / múltiplo com carteira comercial / caixa econômica"),
+    ("B2", "Banco múltiplo sem carteira comercial / banco de investimento / banco de câmbio"),
+    ("B3S", "Cooperativa de crédito singular"),
+    ("B3C", "Central / confederação de cooperativas de crédito"),
+    ("B4", "Banco de desenvolvimento"),
+    ("N1", "Não bancária de crédito (SCFI, SCD, SEP, leasing, etc.)"),
+    ("N2", "Não bancária de mercado de capitais (corretora, distribuidora)"),
+    ("N3", "Administradora de consórcio (classificação IF.data)"),
+    ("N4", "Instituição de pagamento"),
+]
+
+DICIONARIO = (
+    [("Segmento S1-S5", "S1", "Porte ≥ 10% do PIB ou atividade internacional relevante (Res. CMN 4.553/2017)"),
+     ("Segmento S1-S5", "S2", "Porte entre 1% e 10% do PIB"),
+     ("Segmento S1-S5", "S3", "Porte entre 0,1% e 1% do PIB"),
+     ("Segmento S1-S5", "S4", "Porte inferior a 0,1% do PIB"),
+     ("Segmento S1-S5", "S5", "Porte inferior a 0,1% do PIB com perfil de risco simplificado"),
+     ("Segmento — 2 colunas", "Segmento individual (lista oficial)",
+      "Enquadramento publicado na página 'Regulação prudencial — segmentação' do site BCB; "
+      "unidade prudencial individual, cruzado por nome (vazio = ver aba Não cruzados)"),
+     ("Segmento — 2 colunas", "Segmento do conglomerado (IF.data)",
+      "Segmento reportado no IF.data trimestral; instituição de conglomerado prudencial carrega "
+      "o segmento DO CONGLOMERADO (ex.: controlada de banco S1 aparece S1)"),
+     ("Segmento — 2 colunas", "(vazio)", "Fora do escopo da fonte ou sem enquadramento")]
+    + [("Tipo consolidado", cod, desc) for cod, desc in TCB_LEGENDA]
+    + [("Situação", "Autorizada em Atividade", "Autorizada pelo BCB e em operação"),
+       ("Situação", "Autorizada sem Atividade", "Autorizada pelo BCB, ainda não iniciou operação"),
+       ("Fit Matera", "coluna 'Fit Matera (heurística)'",
+        "Sugestão de produtos Matera com melhor encaixe pelo tipo de entidade — heurística de "
+        "marketing configurável no topo do script (lista FIT_MATERA), NÃO é dado do BCB"),
+       ("Pix — modalidade", "Provedor de conta transacional", "Oferece Pix a usuários finais (código PDCT)"),
+       ("Pix — modalidade", "Liquidante especial", "Só presta liquidação a outros participantes (LESP)"),
+       ("Pix — modalidade", "Ente governamental", "Tesouro Nacional e afins (GOVE)"),
+       ("Pix — tipo no SPI", "Direto / Indireto",
+        "Direto: liquida na própria conta PI no BCB; Indireto: liquida via participante direto"),
+       ("Chaves Pix (qtd)", "número", "Total de chaves registradas no DICT pelo participante "
+        "(estatística aberta do BCB, snapshot com defasagem de dias)"),
+       ("Open Finance", "Sim", "Consta no diretório oficial de participantes do Open Finance Brasil"),
+       ("Porte financeiro", "Ativo total / Carteira / PL / Lucro (R$ mi)",
+        "IF.data relatório Resumo, nível instituição individual; vazio = não reporta individualmente"),
+       ("Migrações de segmento", "aba própria",
+        "Mudanças de segmento (IF.data, com herança de conglomerado) trimestre a trimestre desde 2018"),
+       ("Ativo/Carteira YoY (%)", "número",
+        "Variação vs mesmo trimestre do ano anterior (IF.data); vazio = sem base comparável ou base < R$ 1 mi"),
+       ("Conglomerados", "aba própria",
+        "Grupos prudenciais com 2+ instituições ativas; ativo somado = soma dos ativos individuais dos membros"),
+       ("Fila de autorização", "aba própria",
+        "Idade da fila = dias desde o protocolo; tempo até desfecho acumula conforme o radar roda (historico/processos-encerrados.json)")]
+)
+
+
+# ---------------------------------------------------------------- excel
+
+SEG_CORES = {"S1": "1F4E79", "S2": "2E75B6", "S3": "9DC3E6", "S4": "DEEBF7", "S5": "F2F2F2"}
+COLS_MOEDA = {"Ativo total (R$ mi)", "Carteira de crédito (R$ mi)",
+              "Patrimônio líquido (R$ mi)", "Lucro líquido (R$ mi)",
+              "Ativo somado dos membros (R$ mi)", "Ativo YoY (%)", "Carteira YoY (%)"}
+COLS_INTEIRO = {"Chaves Pix (qtd)"}
+COLS_SEGMENTO = {"Segmento individual (lista oficial)", "Segmento do conglomerado (IF.data)",
+                 "Segmento", "De", "Para"}
+
+
+def escreve_excel(caminho, abas, metadados):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+    def limpa(v):
+        return ILLEGAL_CHARACTERS_RE.sub("", v) if isinstance(v, str) else v
+
+    wb = Workbook()
+    header_fill = PatternFill("solid", fgColor="1F4E79")
+    header_font = Font(color="FFFFFF", bold=True)
+    seg_fills = {s: PatternFill("solid", fgColor=c) for s, c in SEG_CORES.items()}
+    seg_fonts = {s: Font(color="FFFFFF" if s in ("S1", "S2") else "000000")
+                 for s in SEG_CORES}
+
+    def aba(nome, linhas, larguras=None):
+        ws = wb.create_sheet(nome)
+        if not linhas:
+            ws["A1"] = "Fonte indisponível nesta atualização — rode o script novamente mais tarde."
+            return
+        cols = list(linhas[0].keys())
+        ws.append(cols)
+        for cell in ws[1]:
+            cell.fill, cell.font = header_fill, header_font
+            cell.alignment = Alignment(vertical="center")
+        for l in linhas:
+            ws.append([limpa(l[c]) for c in cols])
+        for j, c in enumerate(cols, 1):
+            if c in COLS_MOEDA or c in COLS_INTEIRO:
+                fmt = "#,##0" if c in COLS_INTEIRO else "#,##0.0"
+                for i in range(2, ws.max_row + 1):
+                    ws.cell(row=i, column=j).number_format = fmt
+            elif c in COLS_SEGMENTO:
+                for i in range(2, ws.max_row + 1):
+                    cell = ws.cell(row=i, column=j)
+                    if cell.value in seg_fills:
+                        cell.fill = seg_fills[cell.value]
+                        cell.font = seg_fonts[cell.value]
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+        for i, c in enumerate(cols, 1):
+            largura = (larguras or {}).get(c) or min(max(len(str(c)) + 2,
+                       max((len(str(l[c])) for l in linhas[:200]), default=10) + 2), 55)
+            ws.column_dimensions[get_column_letter(i)].width = largura
+
+    aba("Visão geral", abas["visao"], {"Bloco": 45, "Indicador": 60, "Valor": 16})
+    aba("Autorizadas", abas["autorizadas"], {"Nome": 55, "Site": 35, "E-mail": 32})
+    aba("Novidades", abas["novidades"], {"Item": 60, "Detalhe": 70})
+    aba("Em autorização", abas["processos"], {"Interessado": 55})
+    aba("Fila de autorização", abas["fila"], {"Segmento pretendido": 50})
+    aba("Conglomerados", abas["conglomerados"], {"Conglomerado (IF.data)": 45, "Membros": 90})
+    aba("Migrações de segmento", abas["migracoes"], {"Nome": 60})
+    aba("Participantes do Pix", abas["pix"], {"Nome": 60})
+    aba("Open Finance", abas["openfinance"], {"Organização": 55})
+    aba("Regimes especiais", abas["regimes"], {"Nome": 55})
+    aba("Cooperativas", abas["coops"], {"Nome": 60})
+    aba("Segmentação oficial (site)", abas["seg_oficial"], {"Nome (como publicado)": 60})
+    aba("Não cruzados", abas["nao_cruzados"],
+        {"Nome (como publicado)": 45, "Candidatos prováveis no cadastro": 90})
+    aba("Dicionário", [{"Campo": a, "Código": b, "Significado": c} for a, b, c in DICIONARIO],
+        {"Significado": 95})
+
+    ws = wb.create_sheet("Leia-me")
+    ws.column_dimensions["A"].width = 110
+    m = metadados
+    texto = [
+        "MAPEAMENTO DE MERCADO BACEN — gerado automaticamente",
+        "",
+        f"Gerado em: {m['gerado_em']}",
+        f"Cadastro de entidades (BcBase): data-base {m['db_entidades']} (diário)",
+        f"Segmentação via IF.data + porte financeiro: data-base {m['db_ifdata']} (trimestral)",
+        f"Segmentação oficial do site BCB: data-base {m['db_seg_oficial']}",
+        f"Processos em autorização: data-base {m['db_processos']} (mensal)",
+        f"Participantes do Pix: CSV de {m['db_pix']} (diário)",
+        f"Chaves Pix por participante: snapshot de {m['db_chaves']}",
+        f"Migrações de segmento: histórico trimestral desde {PRIMEIRO_TRI_SEGMENTACAO}",
+        "",
+    ]
+    if AVISOS:
+        texto += ["*** AVISOS DESTA EXECUÇÃO ***"] + [f"  - {a}" for a in AVISOS] + [""]
+    texto += [
+        "Contagens: "
+        f"{m['n_autorizadas']} autorizadas | {m['n_processos']} em autorização | "
+        f"{m['n_pix']} participantes Pix | {m['n_of']} Open Finance | "
+        f"{m['n_regimes']} em regime especial | {m['n_coops']} cooperativas",
+        "",
+        "Como atualizar: dê dois cliques em 'Atualizar mapeamento BACEN.bat' (ou no .exe)",
+        "nesta pasta. Cada execução gera planilha datada + novidades-<data>.txt (resumo pra",
+        "colar no Teams) + dashboard-bacen.html (abra no navegador) e compara com a execução",
+        "anterior (aba Novidades; estados em historico\\). Para espelhar tudo numa pasta",
+        "compartilhada (OneDrive/Teams), preencha PASTA_COMPARTILHADA no topo do script.",
+        "",
+        "COLUNA 'FIT MATERA': heurística de marketing (tipo de entidade -> produtos com",
+        "melhor encaixe). É configurável no topo do script (lista FIT_MATERA) e NÃO é",
+        "informação do BCB — use como filtro inicial de priorização, não como verdade.",
+        "",
+        "POR QUE HÁ DUAS COLUNAS DE SEGMENTO (e por que podem divergir):",
+        "  - 'Segmento individual (lista oficial)': enquadramento publicado na página de",
+        "    segmentação do site BCB, por unidade prudencial individual. Cruzado por nome",
+        "    de forma automática e conservadora — o que não cruzou com segurança está na",
+        "    aba 'Não cruzados' (nunca é chutado).",
+        "  - 'Segmento do conglomerado (IF.data)': instituição que integra um conglomerado",
+        "    prudencial carrega o segmento do conglomerado inteiro. Ex.: Avenue Securities BI",
+        "    é S4 individualmente, mas aparece S1 no IF.data por integrar o conglomerado Itaú.",
+        "  - As datas-base das duas fontes diferem; M&As recentes aparecem primeiro numa delas.",
+        "",
+        "Fontes oficiais: dados abertos BCB (BcBase v2, IF.data cadastro/valores, Processos_",
+        "Autorizacao, Instituicoes_em_funcionamento, Pix_DadosAbertos, CSV do SPI, página de",
+        "segmentação) e diretório oficial do Open Finance Brasil.",
+        "Portal: https://dadosabertos.bcb.gov.br",
+        "",
+        "Notas: IF.data é trimestral (S1-S5, porte e migrações refletem trimestres publicados).",
+        "Teor das informações é declaratório das instituições ao BCB.",
+    ]
+    for i, t in enumerate(texto, 1):
+        ws.cell(row=i, column=1, value=t)
+        if t.startswith("***"):
+            ws.cell(row=i, column=1).font = Font(bold=True, color="C00000")
+    ws["A1"].font = Font(bold=True, size=13)
+
+    del wb["Sheet"]
+    wb.save(caminho)
+
+
+# ---------------------------------------------------------------- main
+
+def main():
+    hoje = dt.date.today()
+    t0 = time.time()
+    print("Baixando dados abertos do BCB em paralelo (1-3 min; 1ª vez ~5 min pelo histórico)...")
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        f_entidades = ex.submit(coleta_entidades, hoje)
+        f_coops = ex.submit(coleta_cooperativas, hoje)
+        f_processos = ex.submit(coleta_processos, hoje)
+        f_contatos = ex.submit(coleta_contatos)
+        f_pix = ex.submit(coleta_pix, hoje)
+        f_chaves = ex.submit(coleta_chaves_pix, hoje)
+        f_of = ex.submit(coleta_openfinance)
+        f_seg = ex.submit(coleta_segmentacao_oficial)
+        f_ifdata = ex.submit(coleta_ifdata, hoje)
+
+        entidades = f_entidades.result()
+        if len(entidades) < MINIMOS["entidades"]:
+            raise SystemExit(
+                f"ERRO CRÍTICO: cadastro de entidades veio com {len(entidades)} registros "
+                f"(esperado >= {MINIMOS['entidades']}). Planilha NÃO gerada. Tente mais tarde.")
+
+        ifdata, db_ifdata = f_ifdata.result()
+        f_valores = ex.submit(coleta_valores, db_ifdata)
+        f_migracoes = ex.submit(coleta_migracoes, hoje, db_ifdata)
+
+        coops = f_coops.result()
+        processos, db_processos = f_processos.result()
+        contatos = f_contatos.result()
+        pix_rows, db_pix = f_pix.result()
+        chaves, db_chaves = f_chaves.result()
+        of_rows = f_of.result()
+        seg_oficial, db_seg_oficial = f_seg.result()
+        valores = f_valores.result()
+        f_cresc = ex.submit(coleta_crescimento, db_ifdata, valores)
+        migracoes = f_migracoes.result()
+        cresc = f_cresc.result()
+
+    ativas = entidades_ativas(entidades)
+    por_cnpj8, por_cod = indice_ifdata(ifdata)
+    mapa_oficial, nao_cruzados = cruza_segmentacao(seg_oficial, ativas)
+    pix_map = {str(r.get("participante") or "").zfill(8): r for r in pix_rows}
+    of_cnpjs = {str(r.get("RegistrationId") or "").strip().zfill(8) for r in of_rows}
+    cnpjs_ativas = {a["cnpj8"] for a in ativas}
+
+    autorizadas = monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
+                                    valores, pix_map, chaves, of_cnpjs, cresc)
+    proc = monta_processos(processos)
+    pix_linhas = monta_pix(pix_rows, cnpjs_ativas, chaves)
+    of_linhas = monta_openfinance(of_rows, cnpjs_ativas)
+    regimes = monta_regimes_especiais(entidades)
+    coop_linhas = monta_cooperativas(coops, por_cnpj8, por_cod)
+
+    fontes_ok = {"seg_oficial": len(seg_oficial) >= MINIMOS["seg_oficial"],
+                 "ifdata": len(ifdata) >= MINIMOS["ifdata"],
+                 "processos": len(processos) >= MINIMOS["processos"],
+                 "pix": len(pix_rows) >= MINIMOS["pix"],
+                 "openfinance": len(of_rows) >= MINIMOS["openfinance"]}
+    estado = estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod,
+                          processos, pix_rows, of_rows, db_seg_oficial)
+    anterior = carrega_estado_anterior(hoje)
+    novidades, encerrados_novos = monta_novidades(estado, anterior, entidades, fontes_ok, hoje)
+    HIST_DIR.mkdir(exist_ok=True)
+    (HIST_DIR / f"estado-{hoje.isoformat()}.json").write_text(
+        json.dumps(estado, ensure_ascii=False), encoding="utf-8")
+    encerrados = registra_encerrados(encerrados_novos)
+    fila = monta_fila(processos, encerrados, hoje)
+    conglomerados = monta_conglomerados(ativas, por_cnpj8, por_cod, valores)
+    escreve_resumo_txt(OUT_DIR / f"novidades-{hoje.isoformat()}.txt", novidades, hoje)
+
+    meta = {
+        "gerado_em": dt.datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "db_entidades": hoje.strftime("%d/%m/%Y"),
+        "db_ifdata": db_ifdata, "db_seg_oficial": db_seg_oficial,
+        "db_processos": db_processos, "db_pix": db_pix, "db_chaves": db_chaves,
+        "n_autorizadas": len(autorizadas), "n_processos": len(proc),
+        "n_pix": len(pix_linhas), "n_of": len(of_linhas),
+        "n_regimes": len(regimes), "n_coops": len(coop_linhas),
+    }
+    visao = monta_visao_geral(autorizadas, proc, pix_linhas, of_linhas, regimes,
+                              migracoes, db_ifdata, hoje, por_cnpj8)
+    saida = OUT_DIR / f"mapeamento-bacen-{hoje.isoformat()}.xlsx"
+    escreve_excel(saida, {
+        "visao": visao, "autorizadas": autorizadas, "novidades": novidades,
+        "processos": proc, "fila": fila, "conglomerados": conglomerados,
+        "migracoes": migracoes, "pix": pix_linhas, "openfinance": of_linhas,
+        "regimes": regimes, "coops": coop_linhas, "seg_oficial": seg_oficial,
+        "nao_cruzados": nao_cruzados,
+    }, meta)
+    dash = OUT_DIR / "dashboard-bacen.html"
+    escreve_dashboard(dash, autorizadas, proc, pix_linhas, of_linhas, regimes,
+                      migracoes, novidades, fila, meta)
+
+    if PASTA_COMPARTILHADA:
+        try:
+            destino = Path(PASTA_COMPARTILHADA)
+            destino.mkdir(parents=True, exist_ok=True)
+            for arq in (saida, dash, OUT_DIR / f"novidades-{hoje.isoformat()}.txt"):
+                shutil.copy2(arq, destino / arq.name)
+            print(f"   Copia enviada para: {destino}")
+        except OSError as e:
+            aviso(f"Não consegui copiar para a pasta compartilhada ({e}).")
+
+    print(f"\nOK — gerado em {time.time()-t0:.0f}s:")
+    print(f"   Planilha:  {saida.name} (12+ abas, comeca pela Visao geral)")
+    print(f"   Dashboard: {dash.name} (abra no navegador)")
+    print(f"   Resumo:    novidades-{hoje.isoformat()}.txt")
+    print(f"   Autorizadas: {len(autorizadas)} | Em autorizacao: {len(proc)} | "
+          f"Conglomerados: {len(conglomerados)} | Migracoes: {len(migracoes)}")
+    if AVISOS:
+        print(f"   ATENCAO: {len(AVISOS)} aviso(s) — ver aba Leia-me.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit as e:
+        print(e)
+        sys.exit(1)

@@ -1,0 +1,18 @@
+# outputs gerados (dados, não código — cada execução recria)
+mapeamento-bacen-*.xlsx
+novidades-*.txt
+dashboard-bacen.html
+
+# memória/caches locais do radar (dados por máquina)
+historico/
+
+# executável empacotado (31 MB — reempacotar com pyinstaller, ver README)
+*.exe
+*.spec
+build/
+dist/
+
+# temporários
+*.pdf
+~$*
+__pycache__/
