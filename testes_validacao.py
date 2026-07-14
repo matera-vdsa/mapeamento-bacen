@@ -21,6 +21,10 @@ from pathlib import Path
 import requests
 from openpyxl import load_workbook
 
+# console do Windows costuma ser cp1252 — não deixa um caractere derrubar o relatório
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 PASTA = Path(__file__).resolve().parent
 OLINDA = "https://olinda.bcb.gov.br/olinda/servico"
 HEADERS = {"User-Agent": "matera-radar-bacen-testes/1.0"}
@@ -352,37 +356,89 @@ def main():
     from atualizar_mapeamento_bacen import cruza_segmentacao, _normaliza_nome
     seg_of = le_aba(wb, "Segmentação oficial (site)")
     ativas_min = [{"cnpj8": str(a["CNPJ raiz"] or "").zfill(8) if a["CNPJ raiz"] else "",
-                   "nome": a["Nome"]} for a in aut]
+                   "nome": a["Nome"], "sigla": a["Sigla"] or "",
+                   "fantasia": a["Nome fantasia"] or ""} for a in aut]
     mapa, _ = cruza_segmentacao(
         [{"Nome (como publicado)": s["Nome (como publicado)"], "Segmento": s["Segmento"]}
-         for s in seg_of], ativas_min)
+         for s in seg_of], ativas_min, ifd_por_cod)
     err = [(a["Nome"], a["Segmento individual (lista oficial)"], mapa.get(str(a["CNPJ raiz"] or "").zfill(8), ""))
            for a in aut if a["CNPJ raiz"]
            and (a["Segmento individual (lista oficial)"] or "") !=
                mapa.get(str(a["CNPJ raiz"]).zfill(8), "")]
     teste("D5 cruzamento por nome: coluna da planilha == algoritmo recomputado", not err, str(err[:3]))
 
-    # D6: todo match não-exato deve ser estrutural (prefixo ou subconjunto de tokens)
-    # — nunca fuzzy — e o nome oficial não pode "caber" em mais de uma entidade.
-    por_norm = {}
+    # D6: partição sem perda — todo nome oficial ou gerou match ou está em Não cruzados
+    nc = le_aba(wb, "Não cruzados")
+    nomes_nc = {n["Nome (como publicado)"] for n in nc}
+    _, nc_recalc = cruza_segmentacao(
+        [{"Nome (como publicado)": s["Nome (como publicado)"], "Segmento": s["Segmento"]}
+         for s in seg_of], ativas_min, ifd_por_cod)
+    teste("D6 partição: nomes oficiais não cruzados == aba Não cruzados (nenhum nome sumiu)",
+          {n["Nome (como publicado)"] for n in nc_recalc} == nomes_nc,
+          f"aba={len(nomes_nc)} recalc={len(nc_recalc)}")
+
+    # ================= E. CAÇA A ERROS NOVOS =================
+    print("--- E. Caça a erros novos")
+
+    bb = aut_por_cnpj.get("00000000")
+    teste("E1 zeros à esquerda preservados (CNPJ raiz do BB == '00000000' como texto)",
+          bb is not None and str(bb["CNPJ raiz"]) == "00000000",
+          f"valor lido: {bb and bb['CNPJ raiz']!r}")
+
+    import re as re_mod
+    mojibake = []
     for a in aut:
-        por_norm.setdefault(_normaliza_nome(a["Nome"]), []).append(a)
-    fuzzy = []
-    for a in aut:
-        so = a["Segmento individual (lista oficial)"]
-        if not so:
-            continue
-        norm_e = _normaliza_nome(a["Nome"])
-        toks_e = set(norm_e.split())
-        estruturais = [s for s in seg_of if s["Segmento"] == so and (
-            _normaliza_nome(s["Nome (como publicado)"]) == norm_e
-            or norm_e.startswith(_normaliza_nome(s["Nome (como publicado)"]) + " ")
-            or _normaliza_nome(s["Nome (como publicado)"]).startswith(norm_e + " ")
-            or set(_normaliza_nome(s["Nome (como publicado)"]).split()) <= toks_e)]
-        if not estruturais:
-            fuzzy.append((a["Nome"], so))
-    teste("D6 nenhum match fuzzy: todo segmento individual vem de match exato/prefixo/subconjunto",
-          not fuzzy, f"{len(fuzzy)}: {fuzzy[:5]}")
+        for c in ("Nome", "Município", "Tipo de entidade (BCB)"):
+            v = str(a[c] or "")
+            if re_mod.search(r"Ã[£§©ª¡]|Â[°º]|�", v):
+                mojibake.append((c, v))
+    teste("E2 nenhum texto com encoding quebrado (mojibake) nas colunas principais",
+          not mojibake, str(mojibake[:3]))
+
+    dash = (PASTA / "dashboard-bacen.html")
+    if dash.exists():
+        html = dash.read_text(encoding="utf-8")
+        kpis_html = re_mod.findall(r"<div class='kpi-num'>(\d+)</div>", html)
+        esperado = [len(aut), len(proc), len(pix), len(of), len(regimes)]
+        ok = [int(x) for x in kpis_html[:5]] == esperado
+        teste("E3 KPIs do dashboard == contagens da planilha", ok,
+              f"html={kpis_html[:5]} vs xlsx={esperado}")
+    else:
+        teste("E3 KPIs do dashboard", False, "dashboard-bacen.html não encontrado")
+
+    top15 = [v for v in visao if v["Bloco"] == "Top 15 por ativo total (R$ mi)"]
+    reais = sorted((a for a in aut if isinstance(a["Ativo total (R$ mi)"], (int, float))),
+                   key=lambda x: -x["Ativo total (R$ mi)"])[:15]
+    ok = [t["Indicador"] for t in top15] == [r["Nome"] for r in reais]
+    teste("E4 Visão geral: top 15 por ativo é realmente o top 15", ok)
+
+    pes = [p["Nº do processo (PE)"] for p in proc]
+    teste("E5 números de processo (PE) únicos na aba Em autorização",
+          len(pes) == len(set(pes)), f"{len(pes)-len(set(pes))} duplicados")
+
+    err = [p["Interessado"] for p in proc
+           if p["Segmento pretendido"] == "Instituição de Pagamento"
+           and "Pagamentos" not in str(p["Fit Matera (heurística)"] or "")]
+    teste("E6 fit Matera coerente na aba Em autorização (IPs → Pagamentos)", not err, str(err[:3]))
+
+    err = []
+    for px in pix:
+        d = str(px["Início da operação"] or "")
+        if d:
+            try:
+                dtx = dt.date.fromisoformat(d)
+                if not (dt.date(2020, 11, 1) <= dtx <= hoje):
+                    err.append((px["Nome"], d))
+            except ValueError:
+                err.append((px["Nome"], d))
+    teste("E7 datas de início no Pix válidas (entre nov/2020 e hoje)", not err, str(err[:3]))
+
+    coop_seg = {str(c["CNPJ raiz"]).zfill(8): c["Segmento do conglomerado (IF.data)"] for c in coops}
+    err = [a["Nome"] for a in aut if a["CNPJ raiz"]
+           and str(a["CNPJ raiz"]).zfill(8) in coop_seg
+           and (a["Segmento do conglomerado (IF.data)"] or None) != (coop_seg[str(a["CNPJ raiz"]).zfill(8)] or None)]
+    teste("E8 segmento das cooperativas idêntico nas abas Cooperativas e Autorizadas",
+          not err, str(err[:3]))
 
     # ================= RESUMO =================
     total = len(RESULTADOS)

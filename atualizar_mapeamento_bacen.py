@@ -433,7 +433,24 @@ def coleta_segmentacao_oficial():
 
 # ------------------------------------------------ cruzamento por nome
 
+_UFS = {"AC": "ACRE", "AL": "ALAGOAS", "AP": "AMAPA", "AM": "AMAZONAS", "BA": "BAHIA",
+        "CE": "CEARA", "DF": "DISTRITO FEDERAL", "ES": "ESPIRITO SANTO", "GO": "GOIAS",
+        "MA": "MARANHAO", "MT": "MATO GROSSO", "MS": "MATO GROSSO SUL",
+        "MG": "MINAS GERAIS", "PA": "PARA", "PB": "PARAIBA", "PR": "PARANA",
+        "PE": "PERNAMBUCO", "PI": "PIAUI", "RJ": "RIO JANEIRO",
+        "RN": "RIO GRANDE NORTE", "RS": "RIO GRANDE SUL", "RO": "RONDONIA",
+        "RR": "RORAIMA", "SC": "SANTA CATARINA", "SP": "SAO PAULO",
+        "SE": "SERGIPE", "TO": "TOCANTINS"}
 _ABREV = {
+    "BCO": "BANCO", "INTL": "INTERNATIONAL", "CIA": "COMPANHIA",
+    "BD": "BANCO DESENVOLVIMENTO", "AG": "AGENCIA", "DES": "DESENVOLVIMENTO",
+    "EST": "ESTADO", "ADM": "ADMINISTRADORA", "COOP": "COOPERATIVA",
+    "CTV": "CORRETORA DE TITULOS E VALORES",
+    "CTCV": "CORRETORA DE TITULOS CAMBIO E VALORES",
+    "CTVC": "CORRETORA DE TITULOS E VALORES CAMBIO",
+    "CCVM": "CORRETORA DE CAMBIO E VALORES MOBILIARIOS",
+    "CCLA": "COOPERATIVA DE CREDITO DE LIVRE ADMISSAO",
+    "CECM": "COOPERATIVA DE ECONOMIA E CREDITO MUTUO",
     "BI": "BANCO DE INVESTIMENTO", "BM": "BANCO MULTIPLO", "BC": "BANCO COMERCIAL",
     "AF": "AGENCIA DE FOMENTO", "CH": "COMPANHIA HIPOTECARIA",
     "CCTVM": "CORRETORA DE CAMBIO TITULOS E VALORES MOBILIARIOS",
@@ -459,18 +476,59 @@ def _normaliza_nome(nome):
     n = re.sub(r"[^A-Z0-9 ]", " ", n)
     palavras = []
     for p in n.split():
+        # siglas de UF expandem para o nome do estado (aplicado aos DOIS lados
+        # do cruzamento, então "BCO DES. DE MG" casa com "BANCO DE DESENVOLVIMENTO
+        # DE MINAS GERAIS" sem risco de assimetria)
+        p = _UFS.get(p, p)
         for token in _ABREV.get(p, p).split():
             if token not in _STOPWORDS:
                 palavras.append(token)
     return " ".join(palavras)
 
 
-def cruza_segmentacao(seg_oficial, ativas):
+def cruza_segmentacao(seg_oficial, ativas, por_cod=None):
+    """Cruza a lista oficial com o cadastro em 4 estágios, do mais ao menos preciso:
+    1. nome exato (normalizado) com uma entidade;
+    2. nome exato com um CONGLOMERADO do IF.data -> atribui ao CNPJ do LÍDER
+       (a lista oficial enquadra a unidade prudencial; o líder é quem a carrega);
+    3. sigla ou nome fantasia exato com entidade ÚNICA (ex.: AFAL, AFEAM);
+    4. prefixo/subconjunto de tokens com candidato ÚNICO."""
     idx_exato, tokens_ent = {}, []
+    idx_sigla_fantasia = {}
     for e in ativas:
         norm = _normaliza_nome(e["nome"])
         idx_exato.setdefault(norm, []).append(e)
         tokens_ent.append((set(norm.split()), norm, e))
+        for campo in ("sigla", "fantasia"):
+            n2 = _normaliza_nome(e.get(campo) or "")
+            if n2:
+                idx_sigla_fantasia.setdefault(n2, set()).add(id(e))
+    obj_por_id = {id(e): e for e in ativas}
+
+    ativas_por_cnpj8 = {e["cnpj8"]: e for e in ativas if e["cnpj8"]}
+    lider_por_cod = {}      # fallback: líder descoberto pelos membros do conglomerado
+    for row in (por_cod or {}).values():
+        if row.get("Td") == "I":
+            lid = str(row.get("CnpjInstituicaoLider") or "").strip()
+            if lid.isdigit():
+                for campo in ("CodConglomeradoPrudencial", "CodConglomeradoFinanceiro"):
+                    if row.get(campo):
+                        lider_por_cod.setdefault(row[campo], lid)
+    idx_conglomerado = {}   # nome normalizado do conglomerado -> entidade líder ativa
+    for row in (por_cod or {}).values():
+        if row.get("Td") != "C":
+            continue
+        lider = str(row.get("CnpjInstituicaoLider") or "").strip()
+        if not lider.isdigit():
+            lider = lider_por_cod.get(row["CodInst"], "")
+        e_lider = ativas_por_cnpj8.get(lider.zfill(8)) if lider else None
+        if not e_lider:
+            continue
+        nome_c = (row.get("NomeInstituicao") or "").replace(" - PRUDENCIAL", "")
+        norm_c = _normaliza_nome(nome_c)
+        if norm_c:
+            # dois registros (financeiro e prudencial) com mesmo nome -> mesmo líder
+            idx_conglomerado[norm_c] = e_lider
 
     mapa, nao_cruzados = {}, []
     for item in seg_oficial:
@@ -478,6 +536,12 @@ def cruza_segmentacao(seg_oficial, ativas):
         alvo = _normaliza_nome(nome_of)
         alvo_tokens = set(alvo.split())
         casados = idx_exato.get(alvo, [])
+        if not casados and alvo in idx_conglomerado:
+            casados = [idx_conglomerado[alvo]]
+        if not casados:
+            ids = idx_sigla_fantasia.get(alvo) or set()
+            if len(ids) == 1:
+                casados = [obj_por_id[next(iter(ids))]]
         if not casados and len(alvo_tokens) >= 2:
             # match não-exato só quando existe UM único candidato considerando
             # prefixo e subconjunto de tokens JUNTOS — se o nome oficial também
@@ -493,7 +557,7 @@ def cruza_segmentacao(seg_oficial, ativas):
         if casados:
             for e in casados:
                 if e["cnpj8"]:
-                    mapa[e["cnpj8"]] = seg
+                    mapa.setdefault(e["cnpj8"], seg)
         else:
             candidatos = sorted(
                 (e for toks, norm, e in tokens_ent if len(alvo_tokens & toks) >= 2),
@@ -560,7 +624,9 @@ def entidades_ativas(entidades):
         bruto = str(e.get("codigoCNPJ8") or "").strip()
         # CNPJ8 vazio fica vazio: zfill viraria "00000000" e colidiria com o Banco do Brasil
         out.append({"cnpj8": bruto.zfill(8) if bruto.isdigit() else "",
-                    "nome": e.get("nomeEntidadeInteresse") or "", "raw": e})
+                    "nome": e.get("nomeEntidadeInteresse") or "",
+                    "sigla": e.get("siglaDaPessoaJuridica") or "",
+                    "fantasia": e.get("nomeFantasia") or "", "raw": e})
     return out
 
 
@@ -780,6 +846,9 @@ def monta_fila(processos, encerrados, hoje):
                 pass
         desfecho.setdefault(seg, []).append(dias)
 
+    # o BCB frequentemente omite a data de protocolo na base corrente — a idade
+    # média só é publicada com a cobertura junto, pra ninguém ler estatística de
+    # 1 processo como se fosse da fila inteira
     linhas = []
     for seg in sorted(set(fila) | set(desfecho)):
         idades = [i for i in fila.get(seg, []) if i is not None]
@@ -787,7 +856,8 @@ def monta_fila(processos, encerrados, hoje):
         linhas.append({
             "Segmento pretendido": seg,
             "Em análise (qtd)": len(fila.get(seg, [])),
-            "Idade média da fila (dias)": round(sum(idades) / len(idades)) if idades else "",
+            "Com data de protocolo": len(idades),
+            "Idade média (dias, só c/ data)": round(sum(idades) / len(idades)) if idades else "",
             "Desfechos monitorados (qtd)": len(desfecho.get(seg, [])),
             "Tempo médio até desfecho (dias)": round(sum(tempos) / len(tempos)) if tempos else "",
         })
@@ -796,7 +866,8 @@ def monta_fila(processos, encerrados, hoje):
     linhas.insert(0, {
         "Segmento pretendido": "TOTAL",
         "Em análise (qtd)": sum(len(v) for v in fila.values()),
-        "Idade média da fila (dias)": round(sum(tot_idades) / len(tot_idades)) if tot_idades else "",
+        "Com data de protocolo": len(tot_idades),
+        "Idade média (dias, só c/ data)": round(sum(tot_idades) / len(tot_idades)) if tot_idades else "",
         "Desfechos monitorados (qtd)": len(encerrados),
         "Tempo médio até desfecho (dias)": "",
     })
@@ -1078,7 +1149,8 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
                "<tr><td colspan='3'>sem novidades desde a última execução</td></tr>"
     fila_html = "".join(
         f"<tr><td>{esc(str(f['Segmento pretendido']))}</td><td class='c'>{f['Em análise (qtd)']}</td>"
-        f"<td class='c'>{f['Idade média da fila (dias)']}</td>"
+        f"<td class='c'>{f['Idade média (dias, só c/ data)']}"
+        f"{' <small>(' + str(f['Com data de protocolo']) + ' c/ data)</small>' if f['Com data de protocolo'] else ''}</td>"
         f"<td class='c'>{f['Desfechos monitorados (qtd)']}</td>"
         f"<td class='c'>{f['Tempo médio até desfecho (dias)']}</td></tr>" for f in fila)
 
@@ -1378,7 +1450,7 @@ def main():
 
     ativas = entidades_ativas(entidades)
     por_cnpj8, por_cod = indice_ifdata(ifdata)
-    mapa_oficial, nao_cruzados = cruza_segmentacao(seg_oficial, ativas)
+    mapa_oficial, nao_cruzados = cruza_segmentacao(seg_oficial, ativas, por_cod)
     pix_map = {str(r.get("participante") or "").zfill(8): r for r in pix_rows}
     of_cnpjs = {str(r.get("RegistrationId") or "").strip().zfill(8) for r in of_rows}
     cnpjs_ativas = {a["cnpj8"] for a in ativas}
