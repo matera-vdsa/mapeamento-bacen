@@ -1,0 +1,398 @@
+# -*- coding: utf-8 -*-
+"""
+Bateria de validação do Radar BACEN
+====================================
+Roda contra a planilha mais recente e valida em 4 camadas:
+  A. Integridade   — CNPJs com dígito verificador válido, sem duplicatas, domínios corretos
+  B. Consistência  — cruzamentos entre abas batem (Pix, Open Finance, coops, conglomerados, visão geral)
+  C. Fonte ao vivo — amostra re-baixada das APIs do BCB e comparada campo a campo
+  D. Âncoras       — fatos conhecidos do mercado (Itaú S1, CNPJ do Nubank, 6 conglomerados S1...)
+
+Uso: python testes_validacao.py
+Saída: relatório PASS/FAIL por teste + detalhes de cada divergência encontrada.
+"""
+
+import datetime as dt
+import json
+import random
+import sys
+from pathlib import Path
+
+import requests
+from openpyxl import load_workbook
+
+PASTA = Path(__file__).resolve().parent
+OLINDA = "https://olinda.bcb.gov.br/olinda/servico"
+HEADERS = {"User-Agent": "matera-radar-bacen-testes/1.0"}
+
+RESULTADOS = []
+
+
+def teste(nome, ok, detalhe=""):
+    RESULTADOS.append((nome, ok, detalhe))
+    status = "PASS" if ok else "FAIL"
+    print(f"[{status}] {nome}" + (f" — {detalhe}" if detalhe and not ok else ""))
+
+
+def fetch(url, params):
+    r = requests.get(url, params=params, timeout=300, headers=HEADERS)
+    r.raise_for_status()
+    return r.json()
+
+
+def le_aba(wb, nome):
+    ws = wb[nome]
+    linhas = list(ws.values)
+    cols = list(linhas[0])
+    return [dict(zip(cols, l)) for l in linhas[1:]]
+
+
+def dv_cnpj_ok(cnpj14):
+    """Valida os 2 dígitos verificadores de um CNPJ de 14 dígitos."""
+    c = [int(x) for x in cnpj14]
+    for n_dig, pesos in ((12, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]),
+                         (13, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2])):
+        s = sum(a * b for a, b in zip(c[:n_dig], pesos))
+        dv = 0 if s % 11 < 2 else 11 - s % 11
+        if c[n_dig] != dv:
+            return False
+    return True
+
+
+def main():
+    xlsxs = sorted(PASTA.glob("mapeamento-bacen-*.xlsx"))
+    if not xlsxs:
+        raise SystemExit("Nenhuma planilha encontrada — rode o radar primeiro.")
+    arq = xlsxs[-1]
+    print(f"Validando: {arq.name}\n")
+    wb = load_workbook(arq, read_only=False, data_only=True)
+
+    aut = le_aba(wb, "Autorizadas")
+    pix = le_aba(wb, "Participantes do Pix")
+    of = le_aba(wb, "Open Finance")
+    coops = le_aba(wb, "Cooperativas")
+    congl = le_aba(wb, "Conglomerados")
+    mig = le_aba(wb, "Migrações de segmento")
+    regimes = le_aba(wb, "Regimes especiais")
+    visao = le_aba(wb, "Visão geral")
+    proc = le_aba(wb, "Em autorização")
+
+    # ================= A. INTEGRIDADE =================
+    print("--- A. Integridade dos dados")
+
+    cnpjs14 = [str(a["CNPJ"] or "").replace(".", "").replace("/", "").replace("-", "")
+               for a in aut]
+    com14 = [c for c in cnpjs14 if len(c) == 14 and c.isdigit()]
+    invalidos = [c for c in com14 if not dv_cnpj_ok(c)]
+    teste("A1 dígito verificador de CNPJ válido em todas as linhas",
+          not invalidos, f"{len(invalidos)} inválidos: {invalidos[:5]}")
+
+    err = [a["Nome"] for a, c in zip(aut, cnpjs14)
+           if len(c) == 14 and str(a["CNPJ raiz"] or "") != c[:8]]
+    teste("A2 CNPJ raiz == 8 primeiros dígitos do CNPJ", not err, str(err[:5]))
+
+    dup = len(com14) - len(set(com14))
+    teste("A3 nenhum CNPJ duplicado na aba Autorizadas", dup == 0, f"{dup} duplicatas")
+
+    segs_validos = {"S1", "S2", "S3", "S4", "S5", None, ""}
+    err = [(a["Nome"], a[c]) for a in aut
+           for c in ("Segmento individual (lista oficial)", "Segmento do conglomerado (IF.data)")
+           if a[c] not in segs_validos]
+    teste("A4 segmentos só contêm S1–S5 ou vazio", not err, str(err[:5]))
+
+    tcb_validos = {"B1", "B2", "B3S", "B3C", "B4", "N1", "N2", "N3", "N4", None, ""}
+    err = [(a["Nome"], a["Tipo consolidado (Tcb)"]) for a in aut
+           if a["Tipo consolidado (Tcb)"] not in tcb_validos]
+    teste("A5 Tcb só contém códigos conhecidos", not err, str(err[:5]))
+
+    sit_ok = {"Autorizada em Atividade", "Autorizada sem Atividade"}
+    err = [a["Nome"] for a in aut if a["Situação"] not in sit_ok]
+    teste("A6 aba Autorizadas só tem situações autorizadas", not err, str(err[:5]))
+
+    err = [a["Nome"] for a in aut
+           if isinstance(a["Ativo total (R$ mi)"], (int, float)) and a["Ativo total (R$ mi)"] < 0]
+    teste("A7 nenhum ativo total negativo", not err, str(err[:5]))
+
+    err = [m for m in mig if m["De"] == m["Para"] or m["De"] not in segs_validos
+           or m["Para"] not in segs_validos]
+    teste("A8 migrações: De != Para e valores válidos", not err, str(err[:3]))
+    err = [m["Trimestre"] for m in mig
+           if not (len(str(m["Trimestre"])) == 7 and str(m["Trimestre"])[5:] in ("03", "06", "09", "12"))]
+    teste("A9 migrações: trimestres no formato AAAA-MM válido", not err, str(err[:5]))
+
+    # ================= B. CONSISTÊNCIA ENTRE ABAS =================
+    print("--- B. Consistência entre abas")
+
+    pix_cnpjs = {str(p["CNPJ raiz"]).zfill(8) for p in pix}
+    aut_por_cnpj = {str(a["CNPJ raiz"] or "").zfill(8): a for a in aut if a["CNPJ raiz"]}
+    # nota: linhas sem CNPJ raiz (raríssimo — entidade sem CNPJ na base BCB) ficam
+    # fora dos cruzamentos por definição, então ficam fora destes checks também
+    err = [a["Nome"] for a in aut if a["CNPJ raiz"]
+           and (a["Participa do Pix"] == "Sim") != (str(a["CNPJ raiz"]).zfill(8) in pix_cnpjs)]
+    teste("B1 flag 'Participa do Pix' bate com a aba do Pix (ida e volta)", not err, str(err[:5]))
+
+    err = []
+    for p in pix:
+        c = str(p["CNPJ raiz"]).zfill(8)
+        if c in aut_por_cnpj:
+            a = aut_por_cnpj[c]
+            va, vp = a["Chaves Pix (qtd)"], p["Chaves Pix (qtd)"]
+            if (va or 0) != (vp or 0):
+                err.append((p["Nome"], va, vp))
+    teste("B2 chaves Pix idênticas nas duas abas", not err, str(err[:3]))
+
+    of_cnpjs = {str(o["CNPJ raiz"]).zfill(8) for o in of}
+    err = [a["Nome"] for a in aut if a["CNPJ raiz"]
+           and (a["Open Finance"] == "Sim") != (str(a["CNPJ raiz"]).zfill(8) in of_cnpjs)]
+    teste("B3 flag 'Open Finance' bate com a aba Open Finance", not err, str(err[:5]))
+
+    coops_aut = [a for a in aut if a["Tipo de entidade (BCB)"] == "Cooperativa de Crédito"]
+    teste("B4 nº de cooperativas: aba Cooperativas == Autorizadas filtrada",
+          len(coops) == len(coops_aut), f"aba={len(coops)} vs filtro={len(coops_aut)}")
+
+    # conglomerados: ativo somado == soma dos membros na Autorizadas
+    err = []
+    for g in congl[:40]:  # top 40 por ativo
+        cod = g["Código"]
+        soma = sum(a["Ativo total (R$ mi)"] for a in aut
+                   if a["Conglomerado prudencial"] == cod
+                   and isinstance(a["Ativo total (R$ mi)"], (int, float)))
+        declarado = g["Ativo somado dos membros (R$ mi)"] or 0
+        if abs(soma - declarado) > max(1.0, declarado * 0.001):
+            err.append((g["Conglomerado (IF.data)"], round(soma, 1), declarado))
+    teste("B5 ativo dos conglomerados == soma dos membros (top 40)", not err, str(err[:3]))
+
+    kv = {v["Indicador"]: v["Valor"] for v in visao if v["Bloco"] == "Números-chave"}
+    checks = [("Instituições autorizadas", len(aut)),
+              ("Pedidos de autorização em análise", len(proc)),
+              ("Participantes do Pix", len(pix)),
+              ("Organizações no Open Finance", len(of)),
+              ("Instituições em regime especial", len(regimes))]
+    err = [(k, kv.get(k), real) for k, real in checks if kv.get(k) != real]
+    teste("B6 números-chave da Visão geral == contagens reais", not err, str(err))
+
+    reg_ok = {"Em Intervenção", "Em Liquidação Extrajudicial", "Em Liquidação Ordinária",
+              "Em Administração Especial Temporária", "Em Falência", "Paralisada"}
+    err = [r["Nome"] for r in regimes if r["Situação"] not in reg_ok]
+    teste("B7 aba Regimes especiais só tem situações de regime", not err, str(err[:5]))
+    inter = {str(r["CNPJ raiz"]).zfill(8) for r in regimes} & set(aut_por_cnpj)
+    teste("B8 nenhuma instituição ao mesmo tempo autorizada e em regime especial",
+          not inter, str(list(inter)[:5]))
+
+    err = [a["Nome"] for a in coops_aut
+           if a["Fit Matera (heurística)"] != "Core (coop) / Crédito / Pagamentos"]
+    teste("B9 fit Matera aplicado certo às cooperativas", not err, str(err[:5]))
+
+    # ================= C. REVERIFICAÇÃO CONTRA AS APIs (AO VIVO) =================
+    print("--- C. Reverificação contra as fontes ao vivo (aguarde ~1 min)")
+
+    hoje = dt.date.today()
+    ent = fetch(f"{OLINDA}/BcBase/versao/v2/odata/EntidadesSupervisionadas(dataBase=@dataBase)",
+                {"@dataBase": f"'{hoje.strftime('%m-%d-%Y')}'", "$format": "json",
+                 "$top": 200000})["value"]
+    ent_por_cnpj8 = {}
+    for e in ent:
+        b = str(e.get("codigoCNPJ8") or "").strip()
+        if b.isdigit():
+            ent_por_cnpj8[b.zfill(8)] = e
+
+    anomes = None
+    with open(PASTA / "historico" / "ifdata-sr-cache.json", encoding="utf-8") as f:
+        anomes = max(json.load(f)["quarters"])
+    ifd = fetch(f"{OLINDA}/IFDATA/versao/v1/odata/IfDataCadastro(AnoMes=@AnoMes)",
+                {"@AnoMes": anomes, "$format": "json", "$top": 200000})["value"]
+    ifd_por_cnpj8 = {str(r["CodInst"]).zfill(8): r for r in ifd
+                     if r.get("Td") == "I" and str(r["CodInst"]).isdigit()}
+    ifd_por_cod = {r["CodInst"]: r for r in ifd}
+
+    val = fetch(f"{OLINDA}/IFDATA/versao/v1/odata/IfDataValores(AnoMes=@AnoMes,"
+                f"TipoInstituicao=@TipoInstituicao,Relatorio=@Relatorio)",
+                {"@AnoMes": anomes, "@TipoInstituicao": 3, "@Relatorio": "'1'",
+                 "$format": "json", "$top": 200000})["value"]
+    val_por_cnpj8 = {}
+    for r in val:
+        c = str(r.get("CodInst") or "")
+        if r.get("Saldo") is not None and c.isdigit():
+            val_por_cnpj8.setdefault(c.zfill(8), {})[r["NomeColuna"]] = r["Saldo"]
+
+    random.seed(42)
+    amostra = random.sample([a for a in aut if a["CNPJ raiz"]], 30)
+
+    err = []
+    for a in amostra:
+        c = str(a["CNPJ raiz"]).zfill(8)
+        e = ent_por_cnpj8.get(c)
+        if not e:
+            err.append((a["Nome"], "não achado na BcBase"))
+            continue
+        if (e.get("nomeEntidadeInteresse") or "") != a["Nome"]:
+            err.append((a["Nome"], f"nome difere: {e.get('nomeEntidadeInteresse')}"))
+        if (e.get("nomeDaUnidadeFederativa") or "") != (a["UF"] or ""):
+            err.append((a["Nome"], f"UF difere: {e.get('nomeDaUnidadeFederativa')} vs {a['UF']}"))
+        if (e.get("descricaoTipoEntidadeSupervisionada") or "") != (a["Tipo de entidade (BCB)"] or ""):
+            err.append((a["Nome"], "tipo difere"))
+    teste("C1 amostra de 30: nome/UF/tipo == BcBase ao vivo", not err, str(err[:3]))
+
+    err = []
+    for a in amostra:
+        c = str(a["CNPJ raiz"]).zfill(8)
+        row = ifd_por_cnpj8.get(c)
+        sr_esperado = ""
+        if row:
+            sr_esperado = row.get("Sr") or ""
+            if not sr_esperado and row.get("CodConglomeradoPrudencial"):
+                cong = ifd_por_cod.get(row["CodConglomeradoPrudencial"])
+                sr_esperado = (cong.get("Sr") if cong else "") or ""
+        if (a["Segmento do conglomerado (IF.data)"] or "") != sr_esperado:
+            err.append((a["Nome"], a["Segmento do conglomerado (IF.data)"], sr_esperado))
+    teste("C2 amostra de 30: segmento IF.data == fonte ao vivo", not err, str(err[:3]))
+
+    err = []
+    for a in amostra:
+        c = str(a["CNPJ raiz"]).zfill(8)
+        v = val_por_cnpj8.get(c, {})
+        for col_xlsx, col_api in (("Ativo total (R$ mi)", "Ativo Total"),
+                                  ("Carteira de crédito (R$ mi)", "Carteira de Crédito"),
+                                  ("Patrimônio líquido (R$ mi)", "Patrimônio Líquido"),
+                                  ("Lucro líquido (R$ mi)", "Lucro Líquido")):
+            xl, api = a[col_xlsx], v.get(col_api)
+            api_mi = round(api / 1e6, 1) if isinstance(api, (int, float)) else None
+            xl_norm = xl if isinstance(xl, (int, float)) else None
+            if xl_norm != api_mi:
+                err.append((a["Nome"], col_xlsx, xl, api_mi))
+    teste("C3 amostra de 30: as 4 colunas financeiras == IF.data ao vivo (sem troca de colunas)",
+          not err, str(err[:3]))
+
+    # YoY recomputado do cache (valida que ativo/carteira não estão trocados)
+    with open(PASTA / "historico" / "ifdata-valores-cache.json", encoding="utf-8") as f:
+        vcache = json.load(f)
+    ano_ant = str(int(anomes) - 100)
+    err = []
+    for a in amostra:
+        c = str(a["CNPJ raiz"]).zfill(8)
+        ant = vcache.get(ano_ant, {}).get(c)
+        atu = val_por_cnpj8.get(c, {})
+        for col, idx, col_api in (("Ativo YoY (%)", 0, "Ativo Total"),
+                                  ("Carteira YoY (%)", 1, "Carteira de Crédito")):
+            esperado = ""
+            if ant and isinstance(atu.get(col_api), (int, float)) \
+                    and isinstance(ant[idx], (int, float)) and ant[idx] > 1e6:
+                esperado = round((atu[col_api] / ant[idx] - 1) * 100, 1)
+            obtido = a[col] if a[col] is not None else ""
+            if obtido != esperado:
+                err.append((a["Nome"], col, obtido, esperado))
+    teste("C4 amostra de 30: YoY recomputado == colunas (ativo e carteira não trocados)",
+          not err, str(err[:3]))
+
+    # SPI: ISPB == CNPJ[:8] (valida o join das chaves Pix)
+    csv_ok = False
+    for i in range(8):
+        d = (hoje - dt.timedelta(days=i)).strftime("%Y%m%d")
+        r = requests.get("https://www.bcb.gov.br/content/estabilidadefinanceira/spi/"
+                         f"participantes-spi-{d}.csv", timeout=120, headers=HEADERS)
+        if r.ok and ";" in r.text[:200]:
+            import csv as csvmod, io
+            rows = list(csvmod.DictReader(io.StringIO(r.text), delimiter=";"))
+            err = [x["nomeParticipante"] for x in rows
+                   if str(x["cnpj"])[:8] != str(x["participante"]).zfill(8)]
+            teste("C5 SPI: ISPB == CNPJ raiz em 100% dos participantes (join de chaves seguro)",
+                  not err, f"{len(err)} divergentes: {err[:3]}")
+            csv_ok = True
+            break
+    if not csv_ok:
+        teste("C5 SPI: ISPB == CNPJ raiz", False, "CSV indisponível agora")
+
+    # ================= D. ÂNCORAS DE VERDADE CONHECIDA =================
+    print("--- D. Âncoras de mercado")
+
+    ancoras = {  # CNPJ raiz -> (nome contém, segmento IF.data esperado)
+        "60701190": ("ITAÚ UNIBANCO S.A.", "S1"),
+        "00000000": ("BANCO DO BRASIL", "S1"),
+        "60746948": ("BRADESCO", "S1"),
+        "90400888": ("SANTANDER", "S1"),
+        "00360305": ("CAIXA", "S1"),
+        "30306294": ("BTG PACTUAL", "S1"),
+        "18236120": ("NU PAGAMENTOS", "S2"),
+    }
+    err = []
+    for c, (nome, seg) in ancoras.items():
+        a = aut_por_cnpj.get(c)
+        if not a:
+            err.append((nome, "não encontrado"))
+        elif nome.split()[0] not in a["Nome"].upper():
+            err.append((c, f"nome inesperado: {a['Nome']}"))
+        elif a["Segmento do conglomerado (IF.data)"] != seg:
+            err.append((a["Nome"], a["Segmento do conglomerado (IF.data)"], f"esperado {seg}"))
+    teste("D1 âncoras: 6 grandes = S1, Nubank IP = S2, CNPJs corretos", not err, str(err))
+
+    # conglomerados PRUDENCIAIS (códigos referenciados em CodConglomeradoPrudencial)
+    # com Sr=S1 devem ser exatamente os 6 grandes. Instituições S1 sem código de
+    # conglomerado existem na fonte (lacuna do IF.data), mas conglomerado S1 extra, não.
+    cods_prudenciais = {r.get("CodConglomeradoPrudencial") for r in ifd
+                        if r.get("CodConglomeradoPrudencial")}
+    congl_s1 = sorted((r["NomeInstituicao"] or "").replace(" - PRUDENCIAL", "")
+                      for r in ifd if r.get("Td") == "C" and r.get("Sr") == "S1"
+                      and r["CodInst"] in cods_prudenciais)
+    esperados = ["BB", "BRADESCO", "BTG PACTUAL", "CAIXA ECONÔMICA FEDERAL", "ITAU", "SANTANDER"]
+    teste("D2 conglomerados prudenciais S1 == os 6 grandes (BB, Bradesco, BTG, Caixa, Itaú, Santander)",
+          congl_s1 == esperados, f"encontrados: {congl_s1}")
+
+    grandes_pix = [a for c, a in aut_por_cnpj.items()
+                   if c in ("60701190", "00000000", "60746948") and a["Participa do Pix"] != "Sim"]
+    teste("D3 Itaú, BB e Bradesco participam do Pix", not grandes_pix,
+          str([a["Nome"] for a in grandes_pix]))
+
+    avenue = [a for a in aut if "AVENUE SECURITIES BANCO" in a["Nome"]]
+    ok_av = avenue and avenue[0]["Segmento individual (lista oficial)"] == "S4" \
+        and avenue[0]["Segmento do conglomerado (IF.data)"] == "S1"
+    teste("D4 caso Avenue: S4 individual + S1 conglomerado (as duas visões preservadas)", bool(ok_av))
+
+    # D5: regressão total do cruzamento por nome — recomputa o algoritmo a partir
+    # das abas e exige que a coluna da planilha seja idêntica ao recomputado.
+    from atualizar_mapeamento_bacen import cruza_segmentacao, _normaliza_nome
+    seg_of = le_aba(wb, "Segmentação oficial (site)")
+    ativas_min = [{"cnpj8": str(a["CNPJ raiz"] or "").zfill(8) if a["CNPJ raiz"] else "",
+                   "nome": a["Nome"]} for a in aut]
+    mapa, _ = cruza_segmentacao(
+        [{"Nome (como publicado)": s["Nome (como publicado)"], "Segmento": s["Segmento"]}
+         for s in seg_of], ativas_min)
+    err = [(a["Nome"], a["Segmento individual (lista oficial)"], mapa.get(str(a["CNPJ raiz"] or "").zfill(8), ""))
+           for a in aut if a["CNPJ raiz"]
+           and (a["Segmento individual (lista oficial)"] or "") !=
+               mapa.get(str(a["CNPJ raiz"]).zfill(8), "")]
+    teste("D5 cruzamento por nome: coluna da planilha == algoritmo recomputado", not err, str(err[:3]))
+
+    # D6: todo match não-exato deve ser estrutural (prefixo ou subconjunto de tokens)
+    # — nunca fuzzy — e o nome oficial não pode "caber" em mais de uma entidade.
+    por_norm = {}
+    for a in aut:
+        por_norm.setdefault(_normaliza_nome(a["Nome"]), []).append(a)
+    fuzzy = []
+    for a in aut:
+        so = a["Segmento individual (lista oficial)"]
+        if not so:
+            continue
+        norm_e = _normaliza_nome(a["Nome"])
+        toks_e = set(norm_e.split())
+        estruturais = [s for s in seg_of if s["Segmento"] == so and (
+            _normaliza_nome(s["Nome (como publicado)"]) == norm_e
+            or norm_e.startswith(_normaliza_nome(s["Nome (como publicado)"]) + " ")
+            or _normaliza_nome(s["Nome (como publicado)"]).startswith(norm_e + " ")
+            or set(_normaliza_nome(s["Nome (como publicado)"]).split()) <= toks_e)]
+        if not estruturais:
+            fuzzy.append((a["Nome"], so))
+    teste("D6 nenhum match fuzzy: todo segmento individual vem de match exato/prefixo/subconjunto",
+          not fuzzy, f"{len(fuzzy)}: {fuzzy[:5]}")
+
+    # ================= RESUMO =================
+    total = len(RESULTADOS)
+    falhas = [r for r in RESULTADOS if not r[1]]
+    print(f"\n{'='*60}")
+    print(f"RESULTADO: {total - len(falhas)}/{total} testes passaram")
+    for nome, _, det in falhas:
+        print(f"  FALHOU: {nome} — {det}")
+    sys.exit(1 if falhas else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -479,14 +479,17 @@ def cruza_segmentacao(seg_oficial, ativas):
         alvo_tokens = set(alvo.split())
         casados = idx_exato.get(alvo, [])
         if not casados and len(alvo_tokens) >= 2:
+            # match não-exato só quando existe UM único candidato considerando
+            # prefixo e subconjunto de tokens JUNTOS — se o nome oficial também
+            # "cabe" em outra entidade (ex.: nome de conglomerado que bate com
+            # banco + DTVM + consórcio do grupo), ninguém recebe o segmento e o
+            # nome vai para a aba Não cruzados. Precisão > cobertura.
             pref = [e for toks, norm, e in tokens_ent
                     if norm.startswith(alvo + " ") or alvo.startswith(norm + " ")]
-            if len(pref) == 1:
-                casados = pref
-            elif not pref:
-                sub = [e for toks, norm, e in tokens_ent if alvo_tokens <= toks]
-                if len(sub) == 1:
-                    casados = sub
+            sub = [e for toks, norm, e in tokens_ent if alvo_tokens <= toks]
+            nao_exatos = list({id(e): e for e in pref + sub}.values())
+            if len(nao_exatos) == 1:
+                casados = nao_exatos
         if casados:
             for e in casados:
                 if e["cnpj8"]:
