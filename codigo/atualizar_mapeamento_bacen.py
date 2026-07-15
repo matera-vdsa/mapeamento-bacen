@@ -37,12 +37,21 @@ from pathlib import Path
 
 import requests
 
-# quando empacotado como .exe (PyInstaller), a pasta de trabalho é a do executável
+# Estrutura de pastas:
+#   <base>\                    .exe/.bat, dashboard, manual (raiz da ferramenta)
+#   <base>\relatorios\         planilhas e novidades datadas
+#   <base>\codigo\             este script e os testes
+#   <base>\historico\          caches e estados internos do radar
+# Quando empacotado como .exe (PyInstaller), a base é a pasta do executável;
+# rodando o .py de dentro de codigo\, a base é a pasta acima.
 if getattr(sys, "frozen", False):
     OUT_DIR = Path(sys.executable).resolve().parent
 else:
     OUT_DIR = Path(__file__).resolve().parent
+    if OUT_DIR.name == "codigo":
+        OUT_DIR = OUT_DIR.parent
 HIST_DIR = OUT_DIR / "historico"
+REL_DIR = OUT_DIR / "relatorios"
 
 # OPCIONAL: caminho de uma pasta compartilhada/sincronizada (OneDrive, Teams).
 # Se preenchido, cada execução copia a planilha, o resumo e o dashboard pra lá.
@@ -1370,11 +1379,11 @@ def escreve_excel(caminho, abas, metadados):
         f"{m['n_pix']} participantes Pix | {m['n_of']} Open Finance | "
         f"{m['n_regimes']} em regime especial | {m['n_coops']} cooperativas",
         "",
-        "Como atualizar: dê dois cliques em 'Atualizar mapeamento BACEN.bat' (ou no .exe)",
-        "nesta pasta. Cada execução gera planilha datada + novidades-<data>.txt (resumo pra",
-        "colar no Teams) + dashboard-bacen.html (abra no navegador) e compara com a execução",
-        "anterior (aba Novidades; estados em historico\\). Para espelhar tudo numa pasta",
-        "compartilhada (OneDrive/Teams), preencha PASTA_COMPARTILHADA no topo do script.",
+        "Como atualizar: dê dois cliques em 'Atualizar mapeamento BACEN.exe' (ou no .bat) na",
+        "pasta principal da ferramenta. Planilhas datadas e novidades-<data>.txt ficam em",
+        "relatorios\\; o dashboard-bacen.html fica na pasta principal, sempre o mais recente.",
+        "Cada execução compara com a anterior (aba Novidades; estados em historico\\). Para",
+        "espelhar numa pasta OneDrive/Teams, preencha PASTA_COMPARTILHADA em codigo\\<script>.",
         "",
         "COLUNA 'FIT MATERA': heurística de marketing (tipo de entidade -> produtos com",
         "melhor encaixe). É configurável no topo do script (lista FIT_MATERA) e NÃO é",
@@ -1478,7 +1487,8 @@ def main():
     encerrados = registra_encerrados(encerrados_novos)
     fila = monta_fila(processos, encerrados, hoje)
     conglomerados = monta_conglomerados(ativas, por_cnpj8, por_cod, valores)
-    escreve_resumo_txt(OUT_DIR / f"novidades-{hoje.isoformat()}.txt", novidades, hoje)
+    REL_DIR.mkdir(exist_ok=True)
+    escreve_resumo_txt(REL_DIR / f"novidades-{hoje.isoformat()}.txt", novidades, hoje)
 
     meta = {
         "gerado_em": dt.datetime.now().strftime("%d/%m/%Y %H:%M"),
@@ -1491,7 +1501,7 @@ def main():
     }
     visao = monta_visao_geral(autorizadas, proc, pix_linhas, of_linhas, regimes,
                               migracoes, db_ifdata, hoje, por_cnpj8)
-    saida = OUT_DIR / f"mapeamento-bacen-{hoje.isoformat()}.xlsx"
+    saida = REL_DIR / f"mapeamento-bacen-{hoje.isoformat()}.xlsx"
     escreve_excel(saida, {
         "visao": visao, "autorizadas": autorizadas, "novidades": novidades,
         "processos": proc, "fila": fila, "conglomerados": conglomerados,
@@ -1507,16 +1517,16 @@ def main():
         try:
             destino = Path(PASTA_COMPARTILHADA)
             destino.mkdir(parents=True, exist_ok=True)
-            for arq in (saida, dash, OUT_DIR / f"novidades-{hoje.isoformat()}.txt"):
+            for arq in (saida, dash, REL_DIR / f"novidades-{hoje.isoformat()}.txt"):
                 shutil.copy2(arq, destino / arq.name)
             print(f"   Copia enviada para: {destino}")
         except OSError as e:
             aviso(f"Não consegui copiar para a pasta compartilhada ({e}).")
 
     print(f"\nOK — gerado em {time.time()-t0:.0f}s:")
-    print(f"   Planilha:  {saida.name} (12+ abas, comeca pela Visao geral)")
+    print(f"   Planilha:  relatorios\{saida.name} (comeca pela aba Visao geral)")
     print(f"   Dashboard: {dash.name} (abra no navegador)")
-    print(f"   Resumo:    novidades-{hoje.isoformat()}.txt")
+    print(f"   Resumo:    relatorios\\novidades-{hoje.isoformat()}.txt")
     print(f"   Autorizadas: {len(autorizadas)} | Em autorizacao: {len(proc)} | "
           f"Conglomerados: {len(conglomerados)} | Migracoes: {len(migracoes)}")
     if AVISOS:

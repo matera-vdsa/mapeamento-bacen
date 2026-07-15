@@ -1,7 +1,8 @@
 # outputs gerados (dados, não código — cada execução recria)
+relatorios/
+dashboard-bacen.html
 mapeamento-bacen-*.xlsx
 novidades-*.txt
-dashboard-bacen.html
 
 # memória/caches locais do radar (dados por máquina)
 historico/

@@ -26,6 +26,8 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 PASTA = Path(__file__).resolve().parent
+if PASTA.name == "codigo":
+    PASTA = PASTA.parent
 OLINDA = "https://olinda.bcb.gov.br/olinda/servico"
 HEADERS = {"User-Agent": "matera-radar-bacen-testes/1.0"}
 
@@ -64,9 +66,9 @@ def dv_cnpj_ok(cnpj14):
 
 
 def main():
-    xlsxs = sorted(PASTA.glob("mapeamento-bacen-*.xlsx"))
+    xlsxs = sorted((PASTA / "relatorios").glob("mapeamento-bacen-*.xlsx"))
     if not xlsxs:
-        raise SystemExit("Nenhuma planilha encontrada — rode o radar primeiro.")
+        raise SystemExit("Nenhuma planilha encontrada em relatorios\\ — rode o radar primeiro.")
     arq = xlsxs[-1]
     print(f"Validando: {arq.name}\n")
     wb = load_workbook(arq, read_only=False, data_only=True)
