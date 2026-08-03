@@ -133,8 +133,9 @@ def main():
     aut_por_cnpj = {str(a["CNPJ raiz"] or "").zfill(8): a for a in aut if a["CNPJ raiz"]}
     # nota: linhas sem CNPJ raiz (raríssimo — entidade sem CNPJ na base BCB) ficam
     # fora dos cruzamentos por definição, então ficam fora destes checks também
+    # a coluna vale "Sim" ou "Agendado (dd/mm/aaaa)" — as duas significam "consta no SPI"
     err = [a["Nome"] for a in aut if a["CNPJ raiz"]
-           and (a["Participa do Pix"] == "Sim") != (str(a["CNPJ raiz"]).zfill(8) in pix_cnpjs)]
+           and bool(a["Participa do Pix"]) != (str(a["CNPJ raiz"]).zfill(8) in pix_cnpjs)]
     teste("B1 flag 'Participa do Pix' bate com a aba do Pix (ida e volta)", not err, str(err[:5]))
 
     err = []
@@ -147,10 +148,36 @@ def main():
                 err.append((p["Nome"], va, vp))
     teste("B2 chaves Pix idênticas nas duas abas", not err, str(err[:3]))
 
-    of_cnpjs = {str(o["CNPJ raiz"]).zfill(8) for o in of}
-    err = [a["Nome"] for a in aut if a["CNPJ raiz"]
-           and (a["Open Finance"] == "Sim") != (str(a["CNPJ raiz"]).zfill(8) in of_cnpjs)]
-    teste("B3 flag 'Open Finance' bate com a aba Open Finance", not err, str(err[:5]))
+    # B3 confronta o diretório OFICIAL (fonte independente), derivando a raiz do
+    # RegistrationNumber — comparar a flag com a própria coluna da aba seria vácuo:
+    # as duas saem do mesmo campo, então o teste passaria mesmo com o join errado.
+    try:
+        of_live = requests.get("https://data.directory.openbankingbrasil.org.br/participants",
+                               timeout=300, headers=HEADERS).json()
+    except (requests.RequestException, ValueError):
+        of_live = None
+    if not of_live:
+        teste("B3 flag 'Open Finance' == diretório oficial", False, "diretório indisponível agora")
+    else:
+        import re as _re
+        raizes_live = {_re.sub(r"\D", "", str(o.get("RegistrationNumber") or ""))[:8]
+                       for o in of_live}
+        raizes_live = {r for r in raizes_live if len(r) == 8}
+        esperado = {c for c in raizes_live if c in aut_por_cnpj}
+        marcado = {str(a["CNPJ raiz"]).zfill(8) for a in aut
+                   if a["CNPJ raiz"] and a["Open Finance"] == "Sim"}
+        faltando = sorted(esperado - marcado)
+        sobrando = sorted(marcado - raizes_live)
+        teste("B3 flag 'Open Finance' == diretório oficial (por RegistrationNumber)",
+              not faltando and not sobrando,
+              f"{len(faltando)} sem marcar: {[aut_por_cnpj[c]['Nome'][:28] for c in faltando[:4]]} | "
+              f"{len(sobrando)} marcados a mais: {sobrando[:4]}")
+        # e a aba não pode ter CNPJ raiz colapsado no do Banco do Brasil
+        colapsadas = [o["Organização"] for o in of
+                      if str(o["CNPJ raiz"]).zfill(8) == "00000000"
+                      and "BANCO DO BRASIL" not in str(o["Organização"]).upper()]
+        teste("B3b nenhuma organização do Open Finance com CNPJ raiz colapsado em 00000000",
+              not colapsadas, f"{len(colapsadas)}: {colapsadas[:4]}")
 
     coops_aut = [a for a in aut if a["Tipo de entidade (BCB)"] == "Cooperativa de Crédito"]
     teste("B4 nº de cooperativas: aba Cooperativas == Autorizadas filtrada",
@@ -423,17 +450,31 @@ def main():
            and "Pagamentos" not in str(p["Fit Matera (heurística)"] or "")]
     teste("E6 fit Matera coerente na aba Em autorização (IPs → Pagamentos)", not err, str(err[:3]))
 
-    err = []
+    err, agendados = [], []
     for px in pix:
         d = str(px["Início da operação"] or "")
-        if d:
-            try:
-                dtx = dt.date.fromisoformat(d)
-                if not (dt.date(2020, 11, 1) <= dtx <= hoje):
-                    err.append((px["Nome"], d))
-            except ValueError:
-                err.append((px["Nome"], d))
-    teste("E7 datas de início no Pix válidas (entre nov/2020 e hoje)", not err, str(err[:3]))
+        if not d:
+            continue
+        try:
+            dtx = dt.date.fromisoformat(d)
+        except ValueError:
+            err.append((px["Nome"], d, "não é data"))
+            continue
+        if dtx < dt.date(2020, 11, 1):
+            err.append((px["Nome"], d, "anterior ao lançamento do Pix"))
+        elif dtx > hoje + dt.timedelta(days=365):
+            err.append((px["Nome"], d, "mais de 1 ano no futuro"))
+        elif dtx > hoje:
+            agendados.append((px["Nome"], d))   # início agendado: legítimo na fonte
+    teste("E7 datas de início no Pix plausíveis (nov/2020 até 1 ano à frente)", not err, str(err[:3]))
+    # quem tem início agendado NÃO pode aparecer como "Sim" na coluna de participação
+    cnpjs_agendados = {str(px["CNPJ raiz"]).zfill(8) for px in pix
+                       if str(px["Início da operação"] or "") > hoje.isoformat()}
+    err2 = [a["Nome"] for a in aut if a["CNPJ raiz"]
+            and str(a["CNPJ raiz"]).zfill(8) in cnpjs_agendados
+            and a["Participa do Pix"] == "Sim"]
+    teste(f"E7b participante com início agendado sai como 'Agendado', não 'Sim' "
+          f"({len(cnpjs_agendados)} agendado(s) hoje)", not err2, str(err2[:3]))
 
     coop_seg = {str(c["CNPJ raiz"]).zfill(8): c["Segmento do conglomerado (IF.data)"] for c in coops}
     err = [a["Nome"] for a in aut if a["CNPJ raiz"]

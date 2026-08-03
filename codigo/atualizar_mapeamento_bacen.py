@@ -28,6 +28,7 @@ import html as html_mod
 import io
 import json
 import re
+import os
 import shutil
 import sys
 import time
@@ -100,6 +101,7 @@ def fit_matera(tipo):
 MINIMOS = {
     "entidades": 4000, "ifdata": 4000, "seg_oficial": 1000, "processos": 50,
     "contatos": 1000, "pix": 500, "valores": 10000, "openfinance": 50, "chaves": 300,
+    "ativas": 1500,   # autorizadas após o filtro de situação (hoje ~1775)
 }
 AVISOS = []
 
@@ -134,12 +136,54 @@ def odata_simples(servico, recurso, top=200000):
     return data["value"] if data else None
 
 
+QUEDA_TOLERADA = 0.10          # queda de até 10% vs a última execução sadia é normal
+SAUDE = {}                     # nome_fonte -> True/False desta execução
+
+
+def _volumes_path():
+    return HIST_DIR / "volumes-fontes.json"
+
+
+def carrega_volumes():
+    """Contagens da última execução sadia, por fonte."""
+    try:
+        return json.loads(_volumes_path().read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def salva_volumes(volumes):
+    HIST_DIR.mkdir(exist_ok=True)
+    _volumes_path().write_text(json.dumps(volumes, ensure_ascii=False), encoding="utf-8")
+
+
+VOLUMES_ANTERIORES = {}        # preenchido no início de main()
+
+
 def checa(nome_fonte, rows, rotulo):
+    """Valida o volume da fonte por DOIS critérios e marca a saúde dela.
+
+    O mínimo absoluto (MINIMOS) só pega colapso total: a fonte real tem 873 participantes
+    do Pix contra um mínimo de 500, ou seja, poderia perder 43% dos registros em silêncio.
+    Por isso o critério que de fato protege é o RELATIVO: comparar com a contagem da
+    última execução sadia, que o próprio radar já guarda.
+    """
     rows = rows or []
+    n = len(rows)
+    saudavel = True
     minimo = MINIMOS.get(nome_fonte, 0)
-    if len(rows) < minimo:
-        aviso(f"{rotulo}: veio com {len(rows)} registros (esperado >= {minimo}) — "
-              f"fonte instável ou mudou; aba correspondente pode sair incompleta.")
+    if n < minimo:
+        aviso(f"{rotulo}: veio com {n} registros (mínimo esperado {minimo}) — "
+              f"fonte instável ou mudou; a aba correspondente sai incompleta.")
+        saudavel = False
+    anterior = VOLUMES_ANTERIORES.get(nome_fonte)
+    if saudavel and isinstance(anterior, int) and anterior > 0:
+        if n < anterior * (1 - QUEDA_TOLERADA):
+            aviso(f"{rotulo}: {n} registros contra {anterior} na última execução sadia "
+                  f"(queda de {(1 - n / anterior) * 100:.0f}%) — tratada como fonte "
+                  f"degradada; colunas e comparações dependentes ficam suspensas.")
+            saudavel = False
+    SAUDE[nome_fonte] = saudavel
     return rows
 
 
@@ -185,6 +229,13 @@ def coleta_ifdata(hoje):
         rows = _fetch_ifdata_cadastro(anomes)
         if rows:
             print(f"  IF.data cadastro: {len(rows)} registros (data-base {anomes})")
+            # se o trimestre resolvido for anterior ao melhor já usado, o porte financeiro e
+            # o segmento voltam no tempo — precisa ser explícito, nunca silencioso
+            melhor = str(VOLUMES_ANTERIORES.get("_db_ifdata") or "")
+            if melhor and anomes < melhor:
+                aviso(f"IF.data recuou de {melhor} para {anomes} (o trimestre mais recente "
+                      f"não respondeu) — segmento, porte e YoY refletem um trimestre "
+                      f"anterior nesta execução.")
             return checa("ifdata", rows, "IF.data cadastro"), anomes
     aviso("IF.data indisponível — sem segmento do conglomerado nesta execução.")
     return [], "indisponível"
@@ -227,8 +278,15 @@ def coleta_crescimento(db_ifdata, valores_atuais):
 
     cache[db_ifdata] = slim(valores_atuais)
     anomes_yoy = str(int(db_ifdata) - 100)
-    if anomes_yoy not in cache:
-        cache[anomes_yoy] = slim(coleta_valores(anomes_yoy))
+    # `not cache.get(...)` e não `not in`: um trimestre que ficou vazio por falha de rede
+    # seria tratado como "já baixado" e apagaria as colunas de YoY para sempre.
+    if not cache.get(anomes_yoy):
+        novo = slim(coleta_valores(anomes_yoy))
+        if novo:
+            cache[anomes_yoy] = novo
+        else:
+            aviso(f"IF.data valores do trimestre-base {anomes_yoy} não baixou — colunas de "
+                  f"crescimento YoY saem vazias nesta execução (tenta de novo na próxima).")
     cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
 
     anterior = cache.get(anomes_yoy, {})
@@ -265,8 +323,11 @@ def _resolve_sr_trimestre(rows):
 
 
 def coleta_migracoes(hoje, db_ifdata):
-    """Histórico de segmento por trimestre desde 2018, com cache incremental.
-    Só baixa trimestres que ainda não estão em historico/ifdata-sr-cache.json."""
+    """Histórico de segmento por trimestre desde 2018, com cache incremental em
+    historico/ifdata-sr-cache.json. Trimestres fechados vêm do cache; os DOIS mais
+    recentes são sempre rebaixados, porque o BCB revisa o cadastro por semanas depois
+    de publicar — sem isso a aba Migrações passa a contradizer a coluna de segmento
+    da mesma planilha (e chega a inverter o sentido de uma migração)."""
     HIST_DIR.mkdir(exist_ok=True)
     cache_path = HIST_DIR / "ifdata-sr-cache.json"
     cache = {"quarters": {}, "nomes": {}}
@@ -278,10 +339,12 @@ def coleta_migracoes(hoje, db_ifdata):
 
     alvo = [q for q in _quarters_desde(PRIMEIRO_TRI_SEGMENTACAO, hoje)
             if q <= db_ifdata] if db_ifdata != "indisponível" else []
-    faltam = [q for q in alvo if q not in cache["quarters"]]
+    quentes = set(alvo[-2:])   # sujeitos a revisão pelo BCB -> sempre rebaixados
+    faltam = [q for q in alvo if q not in cache["quarters"] or q in quentes]
     if faltam:
+        novos = [q for q in faltam if q not in cache["quarters"]]
         print(f"  Histórico de segmentação: baixando {len(faltam)} trimestre(s) "
-              f"(só na primeira vez; depois é incremental)...")
+              f"({len(novos)} novo(s) + {len(faltam) - len(novos)} revalidado(s))...")
         with ThreadPoolExecutor(max_workers=6) as ex:
             resultados = list(ex.map(_fetch_ifdata_cadastro, faltam))
         for anomes, rows in zip(faltam, resultados):
@@ -584,6 +647,24 @@ def cruza_segmentacao(seg_oficial, ativas, por_cod=None):
 
 # ---------------------------------------------------------------- transformações
 
+def cnpj8_de(*valores):
+    """CNPJ raiz de 8 dígitos a partir do primeiro valor utilizável, ou "" se não houver.
+
+    NUNCA use zfill direto numa string possivelmente vazia: "".zfill(8) == "00000000",
+    que é o CNPJ raiz REAL do Banco do Brasil — o valor vazio viraria um join falso com
+    o BB. Aceita CNPJ de 14 dígitos (usa a raiz) e valores mascarados ("12.345.678").
+    """
+    for v in valores:
+        so_digitos = re.sub(r"\D", "", str(v or ""))
+        if not so_digitos:
+            continue
+        if len(so_digitos) >= 14:
+            return so_digitos[:8]
+        if len(so_digitos) <= 8:
+            return so_digitos.zfill(8)
+    return ""
+
+
 def fmt_cnpj14(c):
     c = str(c or "").strip()
     if len(c) == 14 and c.isdigit():
@@ -626,21 +707,50 @@ TIPO_PIX = {"DRCT": "Direto", "IDRT": "Indireto"}
 
 
 def entidades_ativas(entidades):
+    """Filtra as autorizadas. O BCB descreve a situação por TEXTO; se a grafia mudar
+    (já aconteceu com outras descrições), o filtro casaria zero e a planilha sairia
+    quase vazia sem violar nenhum mínimo — por isso a checagem de cobertura no fim."""
     out = []
     for e in entidades:
         if e.get("descricaoTipoSituacaoPessoaJuridica") not in SITUACOES_AUTORIZADAS:
             continue
         bruto = str(e.get("codigoCNPJ8") or "").strip()
         # CNPJ8 vazio fica vazio: zfill viraria "00000000" e colidiria com o Banco do Brasil
-        out.append({"cnpj8": bruto.zfill(8) if bruto.isdigit() else "",
+        out.append({"cnpj8": cnpj8_de(bruto, e.get("codigoCNPJ14")),
                     "nome": e.get("nomeEntidadeInteresse") or "",
                     "sigla": e.get("siglaDaPessoaJuridica") or "",
                     "fantasia": e.get("nomeFantasia") or "", "raw": e})
+    if entidades and len(out) < MINIMOS["ativas"]:
+        situacoes = sorted({e.get("descricaoTipoSituacaoPessoaJuridica") or "(vazia)"
+                            for e in entidades})
+        raise SystemExit(
+            f"ERRO CRÍTICO: só {len(out)} entidades passaram no filtro de situação "
+            f"(esperado >= {MINIMOS['ativas']}) sobre {len(entidades)} registros do "
+            f"cadastro. O BCB provavelmente mudou a descrição da situação.\n"
+            f"Situações encontradas na fonte: " + " | ".join(situacoes) + "\n"
+            "Ajuste SITUACOES_AUTORIZADAS no script. Planilha NÃO gerada.")
     return out
 
 
+def _rotulo_pix(pix, hoje):
+    """O CSV do SPI inclui participante com início AGENDADO (ex.: CACTVS em 24/08/2026).
+    Dizer "Sim" para quem ainda não opera é afirmar o que não é verdade — e é justamente
+    esse campo que orienta abordagem comercial."""
+    if not pix:
+        return ""
+    inicio = str(pix.get("dataHoraInicioOperacaoSpi") or "")[:10]
+    try:
+        if inicio and dt.date.fromisoformat(inicio) > hoje:
+            d = dt.date.fromisoformat(inicio)
+            return f"Agendado ({d.strftime('%d/%m/%Y')})"
+    except ValueError:
+        pass
+    return "Sim"
+
+
 def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
-                      valores, pix_map, chaves, of_cnpjs, cresc):
+                      valores, pix_map, chaves, of_cnpjs, cresc, hoje_ref=None):
+    hoje_ref = hoje_ref or dt.date.today()
     linhas = []
     for a in ativas:
         e, cnpj8 = a["raw"], a["cnpj8"]
@@ -670,7 +780,7 @@ def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
             "Patrimônio líquido (R$ mi)": milhoes(val.get("Patrimônio Líquido")),
             "Lucro líquido (R$ mi)": milhoes(val.get("Lucro Líquido")),
             "Chaves Pix (qtd)": chaves.get(cnpj8, ""),
-            "Participa do Pix": "Sim" if pix else "",
+            "Participa do Pix": _rotulo_pix(pix, hoje_ref),
             "Modalidade Pix": MODALIDADE_PIX.get((pix or {}).get("modalidadeParticipacaoPix"),
                                                  (pix or {}).get("modalidadeParticipacaoPix", "")),
             "Open Finance": "Sim" if cnpj8 in of_cnpjs else "",
@@ -691,7 +801,7 @@ def monta_processos(processos):
     return [{
         "Nº do processo (PE)": p.get("NumeroPE"),
         "Interessado": p.get("NomeInteressado") or "",
-        "CNPJ raiz": p.get("CNPJInteressado") or "",
+        "CNPJ raiz": cnpj8_de(p.get("CNPJInteressado")),
         "Segmento pretendido": p.get("SegmentoPretendido") or "",
         "Fit Matera (heurística)": fit_matera(p.get("SegmentoPretendido")),
         "Data do protocolo": p.get("DataProtocolo") or "",
@@ -702,7 +812,7 @@ def monta_processos(processos):
 def monta_pix(pix_rows, cnpj8_autorizadas, chaves):
     linhas = []
     for r in pix_rows:
-        cnpj8 = str(r.get("participante") or "").zfill(8)
+        cnpj8 = cnpj8_de(r.get("participante"), r.get("cnpj"))
         linhas.append({
             "CNPJ": fmt_cnpj14(r.get("cnpj")),
             "CNPJ raiz": cnpj8,
@@ -724,7 +834,7 @@ def monta_pix(pix_rows, cnpj8_autorizadas, chaves):
 def monta_openfinance(of_rows, cnpj8_autorizadas):
     linhas = []
     for r in of_rows:
-        cnpj8 = str(r.get("RegistrationId") or "").strip().zfill(8)
+        cnpj8 = cnpj8_de(r.get("RegistrationId"), r.get("RegistrationNumber"))
         linhas.append({
             "CNPJ": fmt_cnpj14(r.get("RegistrationNumber")),
             "CNPJ raiz": cnpj8,
@@ -743,7 +853,7 @@ def monta_regimes_especiais(entidades):
         if sit in SITUACOES_REGIME_ESPECIAL:
             linhas.append({
                 "CNPJ": fmt_cnpj14(e.get("codigoCNPJ14")),
-                "CNPJ raiz": str(e.get("codigoCNPJ8") or "").zfill(8),
+                "CNPJ raiz": cnpj8_de(e.get("codigoCNPJ8"), e.get("codigoCNPJ14")),
                 "Nome": e.get("nomeEntidadeInteresse") or "",
                 "Tipo de entidade (BCB)": e.get("descricaoTipoEntidadeSupervisionada") or "",
                 "Situação": sit,
@@ -759,7 +869,7 @@ def monta_cooperativas(coops, por_cnpj8, por_cod):
     for c in coops:
         if c.get("descricaoTipoSituacaoPessoaJuridica") not in SITUACOES_AUTORIZADAS:
             continue
-        cnpj8 = str(c.get("codigoCNPJ8") or "").zfill(8)
+        cnpj8 = cnpj8_de(c.get("codigoCNPJ8"), c.get("codigoCNPJ14"))
         sr, tcb = seg_prudencial(por_cnpj8.get(cnpj8), por_cod)
         linhas.append({
             "CNPJ": fmt_cnpj14(c.get("codigoCNPJ14")),
@@ -950,10 +1060,17 @@ def monta_visao_geral(autorizadas, proc, pix_linhas, of_linhas, regimes,
 # ---------------------------------------------------------------- histórico / novidades
 
 def estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod, processos,
-                 pix_rows, of_rows, db_seg_oficial):
+                 pix_rows, of_rows, db_seg_oficial, fontes_ok=None, db_ifdata="",
+                 db_processos=""):
     return {
         "data": hoje.isoformat(),
         "db_seg_oficial": db_seg_oficial,
+        # a saúde das fontes e as datas-base ficam gravadas com o retrato: sem isso, uma
+        # execução com fonte fora do ar viraria "verdade" e a execução seguinte publicaria
+        # centenas de novidades falsas (entradas/saídas em massa) sem nenhum aviso
+        "fontes_ok": fontes_ok or {},
+        "db_ifdata": db_ifdata,
+        "db_processos": db_processos,
         "autorizadas": {
             (a["cnpj8"] or f"id:{a['raw'].get('codigoIdentificadorBacen', a['nome'])}"): {
                 "nome": a["nome"],
@@ -966,9 +1083,11 @@ def estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod, processos,
             "segmento": p.get("SegmentoPretendido") or "",
             "protocolo": p.get("DataProtocolo") or "",
         } for p in processos},
-        "pix": sorted({str(r.get("participante") or "").zfill(8) for r in pix_rows}),
-        "openfinance": sorted({str(r.get("RegistrationId") or "").strip().zfill(8)
-                               for r in of_rows}),
+        "pix": sorted({c for r in pix_rows
+                       if (c := cnpj8_de(r.get("participante"), r.get("cnpj")))}),
+        "openfinance": sorted({c for r in of_rows
+                               if (c := cnpj8_de(r.get("RegistrationId"),
+                                                 r.get("RegistrationNumber")))}),
     }
 
 
@@ -995,6 +1114,27 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
     linhas, encerrados_novos = [], []
     ref = f"comparado com {anterior.get('data', '?')}"
 
+    # Uma seção só é comparada quando a fonte estava sadia nas DUAS execuções. Se a fonte
+    # estava fora do ar quando o estado anterior foi gravado, comparar contra ele produziria
+    # uma enxurrada de novidades falsas — e sem aviso, porque hoje a fonte está bem.
+    fontes_ant = anterior.get("fontes_ok")
+    def comparavel(fonte):
+        if not fontes_ok.get(fonte):
+            return False
+        if fontes_ant is None:      # estado gravado por versão antiga do radar
+            return True
+        return bool(fontes_ant.get(fonte, True))
+
+    for fonte, rotulo in (("pix", "participantes do Pix"), ("openfinance", "Open Finance"),
+                          ("processos", "processos de autorização"),
+                          ("seg_oficial", "segmentação oficial"), ("ifdata", "IF.data")):
+        if fontes_ok.get(fonte) and not comparavel(fonte):
+            linhas.append({
+                "Categoria": "Comparação suspensa",
+                "Item": f"{rotulo}: a execução de {anterior.get('data', '?')} teve problema nesta fonte",
+                "Detalhe": "Para não publicar novidade falsa, esta seção não foi comparada. "
+                           "Volta ao normal na próxima execução."})
+
     if anterior.get("db_seg_oficial") != estado["db_seg_oficial"]:
         linhas.append({"Categoria": "Lista oficial de segmentação ATUALIZADA",
                        "Item": f"data-base mudou: {anterior.get('db_seg_oficial')} → "
@@ -1004,7 +1144,7 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
         linhas.append({"Categoria": "Fonte com problema", "Item": m, "Detalhe": ""})
 
     atu, ant = estado["autorizadas"], anterior.get("autorizadas", {})
-    situacao_hoje = {str(e.get("codigoCNPJ8") or "").zfill(8):
+    situacao_hoje = {cnpj8_de(e.get("codigoCNPJ8"), e.get("codigoCNPJ14")):
                      e.get("descricaoTipoSituacaoPessoaJuridica") or "?" for e in entidades}
     for c in sorted(set(atu) - set(ant)):
         linhas.append({"Categoria": "Nova autorizada", "Item": atu[c]["nome"],
@@ -1012,20 +1152,31 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
     for c in sorted(set(ant) - set(atu)):
         linhas.append({"Categoria": "Deixou de ser autorizada", "Item": ant[c]["nome"],
                        "Detalhe": f"situação atual: {situacao_hoje.get(c, 'não consta mais no cadastro')}"})
-    if fontes_ok.get("seg_oficial"):
+    if comparavel("seg_oficial"):
         for c in sorted(set(atu) & set(ant)):
             de, para = ant[c].get("seg_oficial", ""), atu[c]["seg_oficial"]
             if de and para and de != para:
                 linhas.append({"Categoria": "Mudança de segmento (lista oficial)",
                                "Item": atu[c]["nome"], "Detalhe": f"{de} → {para}"})
-    if fontes_ok.get("ifdata"):
+    if comparavel("ifdata"):
+        # migração de segmento só existe quando o TRIMESTRE virou. Dentro do mesmo
+        # trimestre, o que muda é o BCB revisando o próprio cadastro — chamar isso de
+        # migração publica um fato que não aconteceu (já ocorreu 4x nas execuções reais).
+        mesmo_tri = (anterior.get("db_ifdata") or "") == (estado.get("db_ifdata") or "")
+        categoria = ("Correção cadastral do BCB (mesmo trimestre)" if mesmo_tri
+                     else "Mudança de segmento (IF.data)")
         for c in sorted(set(atu) & set(ant)):
             de, para = ant[c].get("seg_ifdata", ""), atu[c]["seg_ifdata"]
             if de and para and de != para:
-                linhas.append({"Categoria": "Mudança de segmento (IF.data)",
-                               "Item": atu[c]["nome"], "Detalhe": f"{de} → {para}"})
+                detalhe = f"{de} → {para}"
+                if mesmo_tri and estado.get("db_ifdata"):
+                    detalhe += (f" — o BCB revisou o dado do trimestre "
+                                f"{estado['db_ifdata'][:4]}-{estado['db_ifdata'][4:]}, "
+                                f"não é migração de porte")
+                linhas.append({"Categoria": categoria, "Item": atu[c]["nome"],
+                               "Detalhe": detalhe})
 
-    if fontes_ok.get("processos"):
+    if comparavel("processos"):
         proc_atu, proc_ant = estado["processos"], anterior.get("processos", {})
         for pe in sorted(set(proc_atu) - set(proc_ant)):
             linhas.append({"Categoria": "Novo pedido em análise", "Item": proc_atu[pe]["nome"],
@@ -1041,7 +1192,7 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
                                      "saida": hoje.isoformat(), "situacao": fim})
 
     nomes = {c: atu.get(c, {}).get("nome", c) for c in set(atu) | set(ant)}
-    if fontes_ok.get("pix"):
+    if comparavel("pix"):
         pix_atu, pix_ant = set(estado["pix"]), set(anterior.get("pix", []))
         for c in sorted(pix_atu - pix_ant):
             linhas.append({"Categoria": "Novo participante do Pix",
@@ -1049,9 +1200,9 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
         for c in sorted(pix_ant - pix_atu):
             linhas.append({"Categoria": "Saiu do Pix",
                            "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
-    if fontes_ok.get("openfinance"):
+    if comparavel("openfinance"):
         of_atu = set(estado["openfinance"])
-        of_ant = set(anterior.get("openfinance", of_atu))  # 1ª vez com OF: não gera falso "novo"
+        of_ant = set(anterior.get("openfinance", of_atu))
         for c in sorted(of_atu - of_ant):
             linhas.append({"Categoria": "Entrou no Open Finance",
                            "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
@@ -1202,7 +1353,8 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
 <title>Radar BACEN — {meta['gerado_em']}</title><style>{css}</style></head><body>
 <header><h1>Radar BACEN — mapeamento de mercado</h1>
 <p>Gerado em {meta['gerado_em']} · cadastro {meta['db_entidades']} · IF.data {meta['db_ifdata']} ·
-lista oficial {esc(meta['db_seg_oficial'])} · Pix {meta['db_pix']} · fonte: dados abertos BCB</p></header>
+lista oficial {esc(meta['db_seg_oficial'])} · participantes Pix {meta['db_pix']} ·
+chaves Pix {meta['db_chaves']} · fonte: dados abertos BCB</p></header>
 <main>
 <div class="kpis">{kpi_html}</div>
 <div class="card"><h2>Autorizadas por segmento (IF.data)</h2>{barras(seg_ordem)}</div>
@@ -1210,7 +1362,7 @@ lista oficial {esc(meta['db_seg_oficial'])} · Pix {meta['db_pix']} · fonte: da
 {barras(sorted(tipo_count.items(), key=lambda x: -x[1])[:10], cor="#5B9BD5")}</div>
 <div class="card"><h2>Top 15 — ativo total (R$ mi)</h2>
 {barras([(a['Nome'], a['Ativo total (R$ mi)']) for a in com_ativo], cor="#1F4E79")}</div>
-<div class="card"><h2>Top 15 — chaves Pix</h2>
+<div class="card"><h2>Top 15 — chaves Pix (snapshot {esc(str(meta['db_chaves']))})</h2>
 {barras([(a['Nome'], a['Chaves Pix (qtd)']) for a in com_chaves], cor="#2aa876")}</div>
 <div class="card"><h2>Top 15 — crescimento do ativo YoY % (ativo ≥ R$ 100 mi)</h2>
 {barras([(a['Nome'], a['Ativo YoY (%)']) for a in cresc], unidade="%", cor="#c47f2a")}</div>
@@ -1419,9 +1571,21 @@ def escreve_excel(caminho, abas, metadados):
 
 # ---------------------------------------------------------------- main
 
+def _pausa_se_console():
+    """Rodando pelo .exe (duplo clique) a janela fecharia junto com o erro."""
+    try:
+        if sys.stdin and sys.stdin.isatty():
+            input("\nPressione Enter para fechar...")
+    except Exception:      # noqa: BLE001 - nunca deixar a pausa mascarar o erro real
+        pass
+
+
 def main():
+    global VOLUMES_ANTERIORES
     hoje = dt.date.today()
     t0 = time.time()
+    HIST_DIR.mkdir(exist_ok=True)
+    VOLUMES_ANTERIORES = carrega_volumes()
     print("Baixando dados abertos do BCB em paralelo (1-3 min; 1ª vez ~5 min pelo histórico)...")
 
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -1460,25 +1624,39 @@ def main():
     ativas = entidades_ativas(entidades)
     por_cnpj8, por_cod = indice_ifdata(ifdata)
     mapa_oficial, nao_cruzados = cruza_segmentacao(seg_oficial, ativas, por_cod)
-    pix_map = {str(r.get("participante") or "").zfill(8): r for r in pix_rows}
-    of_cnpjs = {str(r.get("RegistrationId") or "").strip().zfill(8) for r in of_rows}
+    pix_map = {cnpj8_de(r.get("participante"), r.get("cnpj")): r for r in pix_rows}
+    of_cnpjs = {c for r in of_rows
+                if (c := cnpj8_de(r.get("RegistrationId"), r.get("RegistrationNumber")))}
     cnpjs_ativas = {a["cnpj8"] for a in ativas}
 
     autorizadas = monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
-                                    valores, pix_map, chaves, of_cnpjs, cresc)
+                                    valores, pix_map, chaves, of_cnpjs, cresc, hoje)
     proc = monta_processos(processos)
     pix_linhas = monta_pix(pix_rows, cnpjs_ativas, chaves)
     of_linhas = monta_openfinance(of_rows, cnpjs_ativas)
     regimes = monta_regimes_especiais(entidades)
     coop_linhas = monta_cooperativas(coops, por_cnpj8, por_cod)
 
-    fontes_ok = {"seg_oficial": len(seg_oficial) >= MINIMOS["seg_oficial"],
-                 "ifdata": len(ifdata) >= MINIMOS["ifdata"],
-                 "processos": len(processos) >= MINIMOS["processos"],
-                 "pix": len(pix_rows) >= MINIMOS["pix"],
-                 "openfinance": len(of_rows) >= MINIMOS["openfinance"]}
+    # SAUDE é preenchido por checa() e cobre mínimo absoluto E queda relativa ao histórico
+    fontes_ok = {f: SAUDE.get(f, True) for f in
+                 ("seg_oficial", "ifdata", "processos", "pix", "openfinance", "chaves",
+                  "contatos", "valores", "entidades")}
+    volumes = dict(VOLUMES_ANTERIORES)
+    for fonte, n in (("seg_oficial", len(seg_oficial)), ("ifdata", len(ifdata)),
+                     ("processos", len(processos)), ("pix", len(pix_rows)),
+                     ("openfinance", len(of_rows)), ("chaves", len(chaves)),
+                     ("contatos", len(contatos)), ("entidades", len(entidades)),
+                     ("ativas", len(ativas))):
+        if SAUDE.get(fonte, True):      # só a execução sadia atualiza a referência
+            volumes[fonte] = n
+    if db_ifdata != "indisponível":
+        volumes["_db_ifdata"] = max(str(VOLUMES_ANTERIORES.get("_db_ifdata") or ""), db_ifdata)
+    salva_volumes(volumes)
+
     estado = estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod,
-                          processos, pix_rows, of_rows, db_seg_oficial)
+                          processos, pix_rows, of_rows, db_seg_oficial,
+                          fontes_ok=fontes_ok, db_ifdata=db_ifdata,
+                          db_processos=db_processos)
     anterior = carrega_estado_anterior(hoje)
     novidades, encerrados_novos = monta_novidades(estado, anterior, entidades, fontes_ok, hoje)
     HIST_DIR.mkdir(exist_ok=True)
@@ -1514,17 +1692,30 @@ def main():
                       migracoes, novidades, fila, meta)
 
     if PASTA_COMPARTILHADA:
+        destino = Path(PASTA_COMPARTILHADA)
+        falhas = []
         try:
-            destino = Path(PASTA_COMPARTILHADA)
             destino.mkdir(parents=True, exist_ok=True)
-            for arq in (saida, dash, REL_DIR / f"novidades-{hoje.isoformat()}.txt"):
-                shutil.copy2(arq, destino / arq.name)
-            print(f"   Copia enviada para: {destino}")
         except OSError as e:
-            aviso(f"Não consegui copiar para a pasta compartilhada ({e}).")
+            falhas.append(f"criar a pasta ({e})")
+        if not falhas:
+            for arq in (saida, dash, REL_DIR / f"novidades-{hoje.isoformat()}.txt"):
+                # arquivo por arquivo: uma falha (ex.: dashboard travado pelo OneDrive) não
+                # pode abandonar os outros e deixar a pasta com mistura de execuções
+                try:
+                    tmp = destino / (arq.name + ".parcial")
+                    shutil.copy2(arq, tmp)
+                    os.replace(tmp, destino / arq.name)   # troca atômica no destino
+                except OSError as e:
+                    falhas.append(f"{arq.name} ({e.__class__.__name__})")
+        if falhas:
+            print(f"   ATENCAO: copia para a pasta compartilhada falhou em: {', '.join(falhas)}")
+            print(f"            os arquivos desta execucao estao OK em {OUT_DIR}")
+        else:
+            print(f"   Copia enviada para: {destino}")
 
     print(f"\nOK — gerado em {time.time()-t0:.0f}s:")
-    print(f"   Planilha:  relatorios\{saida.name} (comeca pela aba Visao geral)")
+    print(f"   Planilha:  relatorios\\{saida.name} (comeca pela aba Visao geral)")
     print(f"   Dashboard: {dash.name} (abra no navegador)")
     print(f"   Resumo:    relatorios\\novidades-{hoje.isoformat()}.txt")
     print(f"   Autorizadas: {len(autorizadas)} | Em autorizacao: {len(proc)} | "
@@ -1538,4 +1729,19 @@ if __name__ == "__main__":
         main()
     except SystemExit as e:
         print(e)
+        _pausa_se_console()
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\nInterrompido pelo usuario. Nada foi gerado nesta execucao.")
+        sys.exit(1)
+    except Exception as e:                                    # noqa: BLE001
+        print("\n" + "=" * 70)
+        print("A EXECUCAO FALHOU e a planilha desta execucao NAO foi gerada.")
+        print(f"Motivo: {e.__class__.__name__}: {e}")
+        print("Se a planilha do dia estiver aberta no Excel, feche e rode de novo.")
+        print("Se persistir, mande esta tela para quem mantem a ferramenta.")
+        print("=" * 70)
+        import traceback
+        traceback.print_exc()
+        _pausa_se_console()
         sys.exit(1)
