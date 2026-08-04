@@ -522,17 +522,24 @@ def main():
         sys.path.insert(0, str(PASTA / "codigo"))
         import atualizar_mapeamento_bacen as ger
         ger.CONFIG = dict(ger.CONFIG_PADRAO)
-        recalc, _ = ger.monta_novidades(e_hoje, e_ant, ent,
-                                        {k: True for k in e_hoje.get("fontes_ok", {})} or
-                                        {"seg_oficial": True, "ifdata": True, "processos": True,
-                                         "pix": True, "openfinance": True},
+        # o fontes_ok REAL da execução: forçar tudo True fazia o recálculo inventar
+        # eventos que a execução (corretamente) suprimiu por fonte degradada
+        fontes_reais = e_hoje.get("fontes_ok") or {
+            "seg_oficial": True, "ifdata": True, "processos": True,
+            "pix": True, "openfinance": True}
+        recalc, _ = ger.monta_novidades(e_hoje, e_ant, ent, fontes_reais,
                                         dt.date.fromisoformat(e_hoje["data"]))
-        cat_aba = collections.Counter(n["Categoria"] for n in nov
-                                     if n["Categoria"] not in ("Referência", "Fonte com problema"))
-        cat_rec = collections.Counter(n["Categoria"] for n in recalc
-                                      if n["Categoria"] not in ("Referência", "Fonte com problema"))
-        teste("F1 aba Novidades == diff recomputado dos estados (nenhum evento inventado ou perdido)",
-              cat_aba == cat_rec, f"aba={dict(cat_aba)} vs recalculado={dict(cat_rec)}")
+        IGNORAR = ("Referência", "Fonte com problema")
+        # par (categoria, item): antes só as CONTAGENS por categoria eram comparadas, então
+        # um evento trocado por outro dentro da mesma categoria passava
+        par_aba = collections.Counter((n["Categoria"], str(n["Item"])) for n in nov
+                                      if n["Categoria"] not in IGNORAR)
+        par_rec = collections.Counter((n["Categoria"], str(n["Item"])) for n in recalc
+                                      if n["Categoria"] not in IGNORAR)
+        so_aba = sorted(set(par_aba) - set(par_rec))[:3]
+        so_rec = sorted(set(par_rec) - set(par_aba))[:3]
+        teste("F1 aba Novidades == diff recomputado, evento por evento (categoria + instituição)",
+              par_aba == par_rec, f"só na aba={so_aba} | só no recálculo={so_rec}")
     else:
         teste("F1 aba Novidades == diff recomputado", True, "só 1 estado — nada a comparar")
 
@@ -540,9 +547,14 @@ def main():
     if txts:
         corpo = txts[-1].read_text(encoding="utf-8")
         itens_aba = [str(n["Item"]) for n in nov
-                     if n["Categoria"] not in ("Referência", "Primeira execução", "Sem novidades")]
-        faltando = [i for i in itens_aba if i[:38] not in corpo]
-        teste("F2 resumo .txt contém todos os itens da aba Novidades (nada some no caminho do Teams)",
+                     if n["Categoria"] not in ("Referência", "Primeira execução",
+                                               "Sem novidades", "Comparação suspensa")]
+        # item COMPLETO, não prefixo: 480 das 1.774 instituições compartilham os primeiros
+        # 38 caracteres (139 começam com "COOPERATIVA DE ECONOMIA E CRÉDITO MÚTU"), então
+        # a checagem por prefixo passava mesmo com um item perdido no caminho do Teams
+        corpo_norm = " ".join(corpo.split())
+        faltando = [i for i in itens_aba if " ".join(i.split()) not in corpo_norm]
+        teste("F2 resumo .txt contém o texto completo de cada item da aba Novidades",
               not faltando, f"{len(faltando)} ausentes: {faltando[:3]}")
     else:
         teste("F2 resumo .txt", False, "arquivo de novidades não encontrado")
@@ -554,11 +566,13 @@ def main():
     linhas_seg = {f["Segmento pretendido"]: f["Em análise (qtd)"] for f in fila
                   if f["Segmento pretendido"] != "TOTAL"}
     erros_fila = [(s, q, por_seg.get(s)) for s, q in linhas_seg.items() if por_seg.get(s) != q]
-    teste("F3 aba Fila: contagem por segmento == aba Em autorização",
-          not erros_fila and total_fila and total_fila["Em análise (qtd)"] == len(proc),
-          f"divergências={erros_fila[:3]} total={total_fila and total_fila['Em análise (qtd)']} vs {len(proc)}")
-    com_data = sum(1 for f in fila if f["Segmento pretendido"] != "TOTAL"
-                   for _ in [1] if isinstance(f["Com data de protocolo"], int))
+    # exige as duas direções: segmento que existe na aba Em autorização e desapareceu da
+    # Fila não era detectado (o TOTAL fecha por construção e escondia a omissão)
+    ausentes = sorted(set(por_seg) - set(linhas_seg))
+    teste("F3 aba Fila: um a um, nos dois sentidos, == aba Em autorização",
+          not erros_fila and not ausentes and total_fila
+          and total_fila["Em análise (qtd)"] == len(proc),
+          f"divergências={erros_fila[:3]} | segmentos ausentes na Fila={ausentes[:3]}")
     teste("F4 aba Fila: idade média só é publicada quando há data de protocolo",
           all(not (f["Idade média (dias, só c/ data)"] not in (None, "")
                    and not f["Com data de protocolo"]) for f in fila),
@@ -582,26 +596,50 @@ def main():
                                     "Processos em autorização", "Participantes do Pix",
                                     "Chaves Pix")
                     if rot not in corpo_leia]
-    teste("F6 Leia-me publica a data-base de todas as fontes", not faltam_datas,
-          f"faltando: {faltam_datas}")
-    avisos_aba = [n["Item"] for n in nov if n["Categoria"] == "Fonte com problema"]
-    faltam_avisos = [a for a in avisos_aba if str(a)[:40] not in corpo_leia]
-    teste("F7 todo aviso de fonte com problema aparece também no Leia-me",
-          not faltam_avisos, f"{len(faltam_avisos)} avisos só na aba Novidades")
+    # os rótulos são literais fixos do gerador: passariam mesmo com a data-base vazia.
+    # O que prova que a defasagem foi medida é a IDADE aparecer em cada linha.
+    import re as _re6
+    PADRAO_IDADE = _re6.compile(r"(de hoje|de ontem|\d+ dias atrás|à frente de hoje|indisponível)")
+    sem_idade = []
+    for rot in ("IF.data", "site BCB", "Processos em autorização", "Participantes do Pix",
+                "Chaves Pix"):
+        linha = next((l for l in leia if rot in l), "")
+        if linha and not PADRAO_IDADE.search(linha):
+            sem_idade.append(rot)
+    teste("F6 Leia-me publica a data-base E a idade de cada fonte",
+          not faltam_datas and not sem_idade,
+          f"sem rótulo={faltam_datas} | sem idade medida={sem_idade}")
+    # F7 era vácuo em semana sadia (AVISOS vazio dos dois lados). Agora prova o canal:
+    # ou existem avisos e eles aparecem nos DOIS lugares, ou o Leia-me declara que não há.
+    avisos_aba = [str(n["Item"]) for n in nov if n["Categoria"] == "Fonte com problema"]
+    faltam_avisos = [a for a in avisos_aba if a[:60] not in corpo_leia]
+    tem_secao = "AVISOS DESTA EXECUÇÃO" in corpo_leia
+    coerente = (not faltam_avisos) and (tem_secao == bool(avisos_aba))
+    teste(f"F7 canal de avisos coerente entre aba e Leia-me "
+          f"({len(avisos_aba)} aviso(s) nesta execução)", coerente,
+          f"faltando no Leia-me={faltam_avisos[:2]} | seção presente={tem_secao} "
+          f"para {len(avisos_aba)} avisos")
 
     # F8 — piso de preenchimento: coluna que esvazia sem quebrar nada é o risco silencioso
     #      mais difícil de notar. Compara com a planilha ANTERIOR, não com um número fixo.
     def preenchimento(linhas, col):
         return sum(1 for l in linhas if l.get(col) not in (None, "")) / max(1, len(linhas))
 
+    # inclui as colunas produzidas por heurística frágil — são as que podem esvaziar
+    # sem quebrar nada: 'Segmento individual' vem de cruzamento de nome contra HTML
+    # raspado do site do BCB, e D5/D6 não a protegem (recomputam com a mesma função)
     COLS_CRITICAS = ["CNPJ", "Nome", "Tipo de entidade (BCB)", "Situação",
-                     "Segmento do conglomerado (IF.data)", "Ativo total (R$ mi)",
-                     "Ativo YoY (%)", "Chaves Pix (qtd)", "Participa do Pix",
-                     "Open Finance", "Fit Matera (heurística)", "UF"]
+                     "Segmento do conglomerado (IF.data)", "Segmento individual (lista oficial)",
+                     "Tipo consolidado (Tcb)", "Ativo total (R$ mi)",
+                     "Ativo YoY (%)", "Carteira YoY (%)", "Chaves Pix (qtd)",
+                     "Participa do Pix", "Open Finance", "Fit Matera (heurística)", "UF"]
     PISOS = {"CNPJ": 0.98, "Nome": 1.0, "Tipo de entidade (BCB)": 0.95, "Situação": 1.0,
-             "Segmento do conglomerado (IF.data)": 0.70, "Ativo total (R$ mi)": 0.70,
-             "Ativo YoY (%)": 0.60, "Chaves Pix (qtd)": 0.30, "Participa do Pix": 0.30,
-             "Open Finance": 0.03, "Fit Matera (heurística)": 0.90, "UF": 0.95}
+             "Segmento do conglomerado (IF.data)": 0.70,
+             "Segmento individual (lista oficial)": 0.50,
+             "Tipo consolidado (Tcb)": 0.85, "Ativo total (R$ mi)": 0.70,
+             "Ativo YoY (%)": 0.60, "Carteira YoY (%)": 0.45, "Chaves Pix (qtd)": 0.30,
+             "Participa do Pix": 0.30, "Open Finance": 0.03,
+             "Fit Matera (heurística)": 0.90, "UF": 0.95}
     abaixo = [(c, round(preenchimento(aut, c), 3), PISOS[c]) for c in COLS_CRITICAS
               if preenchimento(aut, c) < PISOS[c]]
     teste("F8 nenhuma coluna crítica abaixo do piso de preenchimento", not abaixo, str(abaixo))
@@ -621,6 +659,14 @@ def main():
     else:
         teste("F9 comparação de preenchimento com a planilha anterior", True,
               "primeira planilha — nada a comparar")
+
+    nc_todos = le_aba(wb, "Não cruzados")
+    seg_of_todos = le_aba(wb, "Segmentação oficial (site)")
+    prop = len(nc_todos) / max(1, len(seg_of_todos))
+    teste(f"F10 proporção de nomes oficiais sem cruzamento dentro do normal "
+          f"({prop * 100:.1f}%, limite 20%)", prop <= 0.20,
+          f"{len(nc_todos)} de {len(seg_of_todos)} nomes não cruzaram — o cruzamento por "
+          f"nome pode ter degradado (mudança de layout ou de grafia no site do BCB)")
 
     # ================= RESUMO =================
     total = len(RESULTADOS)

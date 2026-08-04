@@ -24,6 +24,7 @@ Uso:  python atualizar_mapeamento_bacen.py   (ou duplo clique no .bat)
 
 import csv
 import datetime as dt
+import difflib
 import html as html_mod
 import io
 import json
@@ -98,10 +99,38 @@ def carrega_config():
             for chave, valor in do_usuario.items():
                 if chave.startswith("_"):
                     continue
-                if chave in cfg:
-                    cfg[chave] = valor
+                if chave not in cfg:
+                    proximas = difflib.get_close_matches(
+                        chave, [k for k in cfg if not k.startswith("_")], n=1)
+                    aviso(f"config.json: a opção '{chave}' não existe e foi ignorada."
+                          + (f" Você quis dizer '{proximas[0]}'?" if proximas else ""))
+                    continue
+                padrao_da_chave = CONFIG_PADRAO[chave]
+                if isinstance(padrao_da_chave, dict):
+                    # merge por chave interna: apagar uma linha de dentro do bloco tem de
+                    # voltar ao padrão daquela linha, não desligar o resto em silêncio
+                    if not isinstance(valor, dict):
+                        aviso(f"config.json: '{chave}' precisa ser um bloco entre chaves "
+                              f"{{...}}, e veio {type(valor).__name__} — usando os padrões. "
+                              f"Ex.: \"{chave}\": {{\"pix\": 7}}")
+                        continue
+                    desconhecidas = [k for k in valor if k not in padrao_da_chave]
+                    if desconhecidas:
+                        aviso(f"config.json: em '{chave}', nome(s) não reconhecido(s) e "
+                              f"ignorado(s): {', '.join(map(str, desconhecidas))}. "
+                              f"Válidos: {', '.join(padrao_da_chave)}.")
+                    limpo = {}
+                    for k, v in valor.items():
+                        if k not in padrao_da_chave:
+                            continue
+                        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+                            limpo[k] = v
+                        else:
+                            aviso(f"config.json: '{chave}.{k}' = {v!r} não é um número de "
+                                  f"dias válido — usando o padrão {padrao_da_chave[k]}.")
+                    cfg[chave] = {**padrao_da_chave, **limpo}
                 else:
-                    print(f"  AVISO: opção desconhecida em config.json ignorada: {chave}")
+                    cfg[chave] = valor
         except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
             aviso(f"config.json não pôde ser lido ({e}) — SUAS EDIÇÕES FORAM IGNORADAS "
                   f"nesta execução e os valores padrão estão em uso. Verifique se faltou "
@@ -287,26 +316,30 @@ def _data_de(texto):
         return None
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y-%m"):
         try:
-            d = dt.datetime.strptime(s, fmt).date()
-            if fmt == "%Y-%m":       # mês -> último dia do mês
-                prox = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
-                d = prox - dt.timedelta(days=1)
-            return d
+            # "%Y-%m" é um PERÍODO (mês de referência), não uma data: usar o primeiro
+            # dia dele. Usar o último tornava o mês corrente uma data futura, e o Leia-me
+            # passava a afirmar "de hoje" para dado com até 30 dias.
+            return dt.datetime.strptime(s, fmt).date()
         except ValueError:
             pass
     if len(s) == 6 and s.isdigit():          # AAAAMM (trimestre do IF.data)
         ano, mes = int(s[:4]), int(s[4:])
         prox = dt.date(ano + (mes == 12), 1 if mes == 12 else mes + 1, 1)
         return prox - dt.timedelta(days=1)
-    m = re.match(r"([a-zç]+)\s+de\s+(\d{4})", s.lower())   # "dezembro de 2025"
+    m = re.match(r"([a-zç]+)[/\s]+(?:de\s+)?(\d{4})", s.lower())   # "dezembro de 2025", "dez/2025"
     if m:
         meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
                  "agosto", "setembro", "outubro", "novembro", "dezembro"]
         nome = m.group(1).replace("marco", "março")
-        if nome in meses:
-            mes, ano = meses.index(nome) + 1, int(m.group(2))
-            prox = dt.date(ano + (mes == 12), 1 if mes == 12 else mes + 1, 1)
-            return prox - dt.timedelta(days=1)
+        achado = [i for i, mes_nome in enumerate(meses)
+                  if mes_nome == nome or (len(nome) >= 3 and mes_nome.startswith(nome))]
+        if achado:
+            return dt.date(int(m.group(2)), achado[0] + 1, 1)   # mês = período
+    m = re.match(r"(\d{1,2})[/-](\d{4})$", s)                     # "12/2025"
+    if m:
+        mes = int(m.group(1))
+        if 1 <= mes <= 12:
+            return dt.date(int(m.group(2)), mes, 1)
     return None
 
 
@@ -317,7 +350,9 @@ def checa_defasagem(hoje, datas_base):
     IF.data de 6 trimestres atrás: a planilha sai completa, com aparência de atual,
     e a defasagem só aparece enterrada no Leia-me.
     """
-    limites = CONFIG.get("dias_defasagem_alerta") or {}
+    limites = CONFIG.get("dias_defasagem_alerta")
+    if not isinstance(limites, dict):
+        limites = dict(CONFIG_PADRAO["dias_defasagem_alerta"])
     rotulos = {"pix": "participantes do Pix", "chaves": "chaves Pix por participante",
                "processos": "processos em autorização", "seg_oficial": "segmentação oficial",
                "ifdata": "IF.data (segmento e porte)"}
@@ -325,6 +360,12 @@ def checa_defasagem(hoje, datas_base):
     for fonte, texto in datas_base.items():
         d = _data_de(texto)
         if not d:
+            # sem interpretar a data não há como medir defasagem: se ficasse calado, o
+            # BCB poderia mudar o formato e o alerta de dado velho morreria sem aviso
+            if str(texto or "").strip() not in ("", "indisponível"):
+                aviso(f"não consegui interpretar a data-base '{texto}' de "
+                      f"{rotulos.get(fonte, fonte)} — o alerta de dado velho fica "
+                      f"desligado para esta fonte nesta execução.")
             continue
         dias = (hoje - d).days
         idades[fonte] = dias
@@ -450,7 +491,11 @@ def coleta_crescimento(db_ifdata, valores_atuais):
             if isinstance(atual, (int, float)) and isinstance(antes, (int, float)) and antes > 1e6:
                 return round((atual / antes - 1) * 100, 1)
             return ""
-        cresc[cnpj8] = {"ativo_yoy": pct(ativo, ant[0]), "carteira_yoy": pct(carteira, ant[1])}
+        cresc[cnpj8] = {"ativo_yoy": pct(ativo, ant[0]),
+                        "carteira_yoy": pct(carteira, ant[1]),
+                        # guardado para o ranking em R$: reconstruir a base a partir do
+                        # percentual já arredondado errava bilhões nos bancos grandes
+                        "ativo_base_mi": milhoes(ant[0]) if isinstance(ant[0], (int, float)) else ""}
     print(f"  Crescimento YoY ({anomes_yoy} -> {db_ifdata}): {len(cresc)} instituições")
     return cresc
 
@@ -924,6 +969,7 @@ def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
             "Fit Matera (heurística)": fit_matera(tipo),
             "Ativo total (R$ mi)": milhoes(val.get("Ativo Total")),
             "Ativo YoY (%)": cr.get("ativo_yoy", ""),
+            "Ativo há 1 ano (R$ mi)": cr.get("ativo_base_mi", ""),
             "Carteira de crédito (R$ mi)": milhoes(val.get("Carteira de Crédito")),
             "Carteira YoY (%)": cr.get("carteira_yoy", ""),
             "Patrimônio líquido (R$ mi)": milhoes(val.get("Patrimônio Líquido")),
@@ -1203,16 +1249,27 @@ def monta_visao_geral(autorizadas, proc, pix_linhas, of_linhas, regimes,
             (f"instituições com variação acima de {teto:.0f}% (provável reorganização "
              f"societária, não crescimento orgânico) — ver aba Autorizadas", len(outliers))])
 
-    # crescimento em REAIS: imune a base pequena, é o que dimensiona a oportunidade
-    ganho = []
+    # crescimento em REAIS: imune a base pequena, é o que dimensiona a oportunidade.
+    # Mesmo piso e mesmo teto do ranking percentual, senão a reorganização societária
+    # excluída de um card reaparece no card ao lado, sem ressalva.
+    ganho, ganho_fora = [], 0
     for a in autorizadas:
-        yoy, ativo = a["Ativo YoY (%)"], a["Ativo total (R$ mi)"]
-        if isinstance(yoy, (int, float)) and isinstance(ativo, (int, float)) and yoy > -100:
-            anterior_mi = ativo / (1 + yoy / 100)
-            if anterior_mi > 0:
-                ganho.append((a["Nome"], round(ativo - anterior_mi, 1)))
+        ativo, base = a["Ativo total (R$ mi)"], a["Ativo há 1 ano (R$ mi)"]
+        yoy = a["Ativo YoY (%)"]
+        if not (isinstance(ativo, (int, float)) and isinstance(base, (int, float)) and base > 0):
+            continue
+        if ativo < 100:
+            continue
+        if isinstance(yoy, (int, float)) and yoy > teto:
+            ganho_fora += 1
+            continue
+        ganho.append((a["Nome"], round(ativo - base)))
     bloco("Top 15 crescimento do ativo em R$ mi (variação absoluta no ano)",
           sorted(ganho, key=lambda x: -x[1])[:15])
+    if ganho_fora:
+        bloco("Fora do ranking de crescimento em R$", [
+            (f"instituições com variação acima de {teto:.0f}% também excluídas deste "
+             f"ranking (provável reorganização societária)", ganho_fora)])
 
     inicio_ano = {}
     for a in autorizadas:
@@ -1347,7 +1404,14 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
                 linhas.append({"Categoria": "Mudou de situação", "Item": atu[c]["nome"],
                                "Detalhe": f"{de_sit} → {para_sit}"})
         de_nome, para_nome = ant[c].get("nome", ""), atu[c].get("nome", "")
-        if de_nome and para_nome and de_nome != para_nome:
+        # A razão social brasileira carrega o tipo de licença ("... SOCIEDADE DE CRÉDITO
+        # DIRETO S.A."), então todo upgrade de licença mudaria o nome também: publicar os
+        # dois seria o mesmo fato contado duas vezes no resumo que vai para o Teams.
+        # E comparar por nome normalizado evita anunciar padronização de grafia do BCB
+        # ("AVS CORRETORA" -> "AVS SOCIEDADE CORRETORA") como troca de razão social.
+        mudou_licenca = bool(de_tipo and para_tipo and de_tipo != para_tipo)
+        if (de_nome and para_nome and not mudou_licenca
+                and _normaliza_nome(de_nome) != _normaliza_nome(para_nome)):
             linhas.append({"Categoria": "Mudou de razão social", "Item": para_nome,
                            "Detalhe": f"antes: {de_nome}"})
 
@@ -1491,11 +1555,13 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
                    key=lambda x: -x["Ativo YoY (%)"])[:15]
     ganho_abs = []
     for a in autorizadas:
-        yoy, ativo = a["Ativo YoY (%)"], a["Ativo total (R$ mi)"]
-        if isinstance(yoy, (int, float)) and isinstance(ativo, (int, float)) and yoy > -100:
-            base = ativo / (1 + yoy / 100)
-            if base > 0:
-                ganho_abs.append((a["Nome"], round(ativo - base, 1)))
+        ativo, base, yoy = (a["Ativo total (R$ mi)"], a.get("Ativo há 1 ano (R$ mi)"),
+                            a["Ativo YoY (%)"])
+        if not (isinstance(ativo, (int, float)) and isinstance(base, (int, float)) and base > 0):
+            continue
+        if ativo < 100 or (isinstance(yoy, (int, float)) and yoy > teto_cresc):
+            continue
+        ganho_abs.append((a["Nome"], round(ativo - base)))
     ganho_abs = sorted(ganho_abs, key=lambda x: -x[1])[:15]
 
     ult_tri = migracoes[0]["Trimestre"] if migracoes else ""
@@ -1651,7 +1717,8 @@ DICIONARIO = (
 SEG_CORES = {"S1": "1F4E79", "S2": "2E75B6", "S3": "9DC3E6", "S4": "DEEBF7", "S5": "F2F2F2"}
 COLS_MOEDA = {"Ativo total (R$ mi)", "Carteira de crédito (R$ mi)",
               "Patrimônio líquido (R$ mi)", "Lucro líquido (R$ mi)",
-              "Ativo somado dos membros (R$ mi)", "Ativo YoY (%)", "Carteira YoY (%)"}
+              "Ativo somado dos membros (R$ mi)", "Ativo YoY (%)", "Carteira YoY (%)",
+              "Ativo há 1 ano (R$ mi)"}
 COLS_INTEIRO = {"Chaves Pix (qtd)"}
 COLS_SEGMENTO = {"Segmento individual (lista oficial)", "Segmento do conglomerado (IF.data)",
                  "Segmento", "De", "Para"}
@@ -1662,7 +1729,9 @@ def _idade(meta, fonte):
     dias = (meta.get("idades") or {}).get(fonte)
     if not isinstance(dias, int):
         return ""
-    if dias <= 0:
+    if dias < 0:
+        return " — data-base à frente de hoje (verificar na fonte)"
+    if dias == 0:
         return " — de hoje"
     if dias == 1:
         return " — de ontem"
@@ -1933,7 +2002,20 @@ def main():
     escreve_dashboard(dash, autorizadas, proc, pix_linhas, of_linhas, regimes,
                       migracoes, novidades, fila, meta)
 
-    pasta_compartilhada = str(CONFIG.get("pasta_compartilhada") or "").strip()
+    pasta_compartilhada = CONFIG.get("pasta_compartilhada") or ""
+    if not isinstance(pasta_compartilhada, str):
+        aviso(f"config.json: 'pasta_compartilhada' precisa ser um texto entre aspas — "
+              f"espelhamento desligado nesta execução.")
+        pasta_compartilhada = ""
+    pasta_compartilhada = pasta_compartilhada.strip()
+    if pasta_compartilhada and any(ord(c) < 32 for c in pasta_compartilhada):
+        # Caminho com barras SIMPLES é JSON válido, mas as sequências de escape viram
+        # caracteres de controle: a cópia falha por um motivo que ninguém adivinha
+        # olhando o config.
+        aviso("config.json: o caminho de 'pasta_compartilhada' contém caracteres de "
+              "controle — no JSON as barras precisam ser DUPLICADAS, assim: "
+              'C:\\\\Users\\\\voce\\\\OneDrive - Matera\\\\MI\\\\radar' + ". Espelhamento desligado nesta execução.")
+        pasta_compartilhada = ""
     if pasta_compartilhada:
         destino = Path(pasta_compartilhada)
         falhas = []
@@ -1952,8 +2034,10 @@ def main():
                 except OSError as e:
                     falhas.append(f"{arq.name} ({e.__class__.__name__})")
         if falhas:
+            aviso(f"cópia para a pasta compartilhada falhou em: {', '.join(falhas)} — "
+                  f"quem abrir a pasta compartilhada pode estar vendo arquivos da semana "
+                  f"anterior. Os arquivos desta execução estão corretos em {OUT_DIR}.")
             print(f"   ATENCAO: copia para a pasta compartilhada falhou em: {', '.join(falhas)}")
-            print(f"            os arquivos desta execucao estao OK em {OUT_DIR}")
         else:
             print(f"   Copia enviada para: {destino}")
 
