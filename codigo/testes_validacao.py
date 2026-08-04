@@ -12,6 +12,7 @@ Uso: python testes_validacao.py
 Saída: relatório PASS/FAIL por teste + detalhes de cada divergência encontrada.
 """
 
+import collections
 import datetime as dt
 import json
 import random
@@ -248,8 +249,34 @@ def main():
         if r.get("Saldo") is not None and c.isdigit():
             val_por_cnpj8.setdefault(c.zfill(8), {})[r["NomeColuna"]] = r["Saldo"]
 
-    random.seed(42)
-    amostra = random.sample([a for a in aut if a["CNPJ raiz"]], 30)
+    # Amostra ESTRATIFICADA. Uma amostra uniforme de 30 sobre 1.775 linhas (1,7%) numa
+    # população em que 46% são S5 nunca sorteava instituição grande: Itaú, BB e Caixa —
+    # justamente as que vão para o dashboard e para as apresentações — nunca tinham
+    # ativo, carteira, PL e YoY reverificados contra a fonte.
+    com_cnpj = [a for a in aut if a["CNPJ raiz"]]
+    com_ativo_ord = sorted((a for a in com_cnpj
+                            if isinstance(a["Ativo total (R$ mi)"], (int, float))),
+                           key=lambda x: -x["Ativo total (R$ mi)"])
+    amostra, vistos = [], set()
+
+    def _junta(linhas):
+        for a in linhas:
+            chave = str(a["CNPJ raiz"])
+            if chave not in vistos:
+                vistos.add(chave)
+                amostra.append(a)
+
+    _junta(com_ativo_ord[:15])                                    # as 15 maiores por ativo
+    for seg in ("S1", "S2", "S3", "S4", "S5"):                    # 3 de cada segmento
+        _junta([a for a in com_cnpj
+                if a["Segmento do conglomerado (IF.data)"] == seg][:3])
+    # seed ROTATIVO pela data da planilha: ao longo das semanas a cobertura aleatória
+    # varre a base inteira em vez de repetir sempre as mesmas 30 linhas
+    random.seed(arq.stem)
+    resto = [a for a in com_cnpj if str(a["CNPJ raiz"]) not in vistos]
+    _junta(random.sample(resto, min(10, len(resto))))
+    print(f"    (amostra estratificada: {len(amostra)} instituições — 15 maiores + "
+          f"3 por segmento + 10 rotativas)")
 
     err = []
     for a in amostra:
@@ -482,6 +509,118 @@ def main():
            and (a["Segmento do conglomerado (IF.data)"] or None) != (coop_seg[str(a["CNPJ raiz"]).zfill(8)] or None)]
     teste("E8 segmento das cooperativas idêntico nas abas Cooperativas e Autorizadas",
           not err, str(err[:3]))
+
+    # ================= F. ABAS SEM COBERTURA + PISO DE PREENCHIMENTO =================
+    print("--- F. Abas antes descobertas e piso de preenchimento")
+
+    # F1 — a aba Novidades e o .txt que vai para o Teams: recomputa o diff dos estados
+    estados = sorted((PASTA / "historico").glob("estado-*.json"))
+    nov = le_aba(wb, "Novidades")
+    if len(estados) >= 2:
+        e_hoje = json.loads(estados[-1].read_text(encoding="utf-8"))
+        e_ant = json.loads(estados[-2].read_text(encoding="utf-8"))
+        sys.path.insert(0, str(PASTA / "codigo"))
+        import atualizar_mapeamento_bacen as ger
+        ger.CONFIG = dict(ger.CONFIG_PADRAO)
+        recalc, _ = ger.monta_novidades(e_hoje, e_ant, ent,
+                                        {k: True for k in e_hoje.get("fontes_ok", {})} or
+                                        {"seg_oficial": True, "ifdata": True, "processos": True,
+                                         "pix": True, "openfinance": True},
+                                        dt.date.fromisoformat(e_hoje["data"]))
+        cat_aba = collections.Counter(n["Categoria"] for n in nov
+                                     if n["Categoria"] not in ("Referência", "Fonte com problema"))
+        cat_rec = collections.Counter(n["Categoria"] for n in recalc
+                                      if n["Categoria"] not in ("Referência", "Fonte com problema"))
+        teste("F1 aba Novidades == diff recomputado dos estados (nenhum evento inventado ou perdido)",
+              cat_aba == cat_rec, f"aba={dict(cat_aba)} vs recalculado={dict(cat_rec)}")
+    else:
+        teste("F1 aba Novidades == diff recomputado", True, "só 1 estado — nada a comparar")
+
+    txts = sorted((PASTA / "relatorios").glob("novidades-*.txt"))
+    if txts:
+        corpo = txts[-1].read_text(encoding="utf-8")
+        itens_aba = [str(n["Item"]) for n in nov
+                     if n["Categoria"] not in ("Referência", "Primeira execução", "Sem novidades")]
+        faltando = [i for i in itens_aba if i[:38] not in corpo]
+        teste("F2 resumo .txt contém todos os itens da aba Novidades (nada some no caminho do Teams)",
+              not faltando, f"{len(faltando)} ausentes: {faltando[:3]}")
+    else:
+        teste("F2 resumo .txt", False, "arquivo de novidades não encontrado")
+
+    # F3 — aba Fila de autorização: os números têm de fechar com a aba Em autorização
+    fila = le_aba(wb, "Fila de autorização")
+    total_fila = next((f for f in fila if f["Segmento pretendido"] == "TOTAL"), None)
+    por_seg = collections.Counter(p["Segmento pretendido"] or "(não informado)" for p in proc)
+    linhas_seg = {f["Segmento pretendido"]: f["Em análise (qtd)"] for f in fila
+                  if f["Segmento pretendido"] != "TOTAL"}
+    erros_fila = [(s, q, por_seg.get(s)) for s, q in linhas_seg.items() if por_seg.get(s) != q]
+    teste("F3 aba Fila: contagem por segmento == aba Em autorização",
+          not erros_fila and total_fila and total_fila["Em análise (qtd)"] == len(proc),
+          f"divergências={erros_fila[:3]} total={total_fila and total_fila['Em análise (qtd)']} vs {len(proc)}")
+    com_data = sum(1 for f in fila if f["Segmento pretendido"] != "TOTAL"
+                   for _ in [1] if isinstance(f["Com data de protocolo"], int))
+    teste("F4 aba Fila: idade média só é publicada quando há data de protocolo",
+          all(not (f["Idade média (dias, só c/ data)"] not in (None, "")
+                   and not f["Com data de protocolo"]) for f in fila),
+          "há idade média sem nenhuma data de protocolo por trás")
+
+    # F5 — Dicionário precisa explicar todo código que aparece nas abas
+    dic = le_aba(wb, "Dicionário")
+    codigos_dic = " | ".join(str(d["Código"]) for d in dic)
+    usados = {str(a["Tipo consolidado (Tcb)"]) for a in aut if a["Tipo consolidado (Tcb)"]}
+    usados |= {str(a["Segmento do conglomerado (IF.data)"]) for a in aut
+               if a["Segmento do conglomerado (IF.data)"]}
+    usados |= {str(p["Modalidade"]) for p in pix if p["Modalidade"]}
+    nao_explicados = sorted(u for u in usados if u not in codigos_dic)
+    teste("F5 Dicionário explica todos os códigos que aparecem nas abas",
+          not nao_explicados, f"sem explicação: {nao_explicados}")
+
+    # F6 — Leia-me tem de carregar as datas-base e TODOS os avisos da execução
+    leia = [str(r[0] or "") for r in wb["Leia-me"].iter_rows(values_only=True)]
+    corpo_leia = "\n".join(leia)
+    faltam_datas = [rot for rot in ("Cadastro de entidades", "IF.data", "site BCB",
+                                    "Processos em autorização", "Participantes do Pix",
+                                    "Chaves Pix")
+                    if rot not in corpo_leia]
+    teste("F6 Leia-me publica a data-base de todas as fontes", not faltam_datas,
+          f"faltando: {faltam_datas}")
+    avisos_aba = [n["Item"] for n in nov if n["Categoria"] == "Fonte com problema"]
+    faltam_avisos = [a for a in avisos_aba if str(a)[:40] not in corpo_leia]
+    teste("F7 todo aviso de fonte com problema aparece também no Leia-me",
+          not faltam_avisos, f"{len(faltam_avisos)} avisos só na aba Novidades")
+
+    # F8 — piso de preenchimento: coluna que esvazia sem quebrar nada é o risco silencioso
+    #      mais difícil de notar. Compara com a planilha ANTERIOR, não com um número fixo.
+    def preenchimento(linhas, col):
+        return sum(1 for l in linhas if l.get(col) not in (None, "")) / max(1, len(linhas))
+
+    COLS_CRITICAS = ["CNPJ", "Nome", "Tipo de entidade (BCB)", "Situação",
+                     "Segmento do conglomerado (IF.data)", "Ativo total (R$ mi)",
+                     "Ativo YoY (%)", "Chaves Pix (qtd)", "Participa do Pix",
+                     "Open Finance", "Fit Matera (heurística)", "UF"]
+    PISOS = {"CNPJ": 0.98, "Nome": 1.0, "Tipo de entidade (BCB)": 0.95, "Situação": 1.0,
+             "Segmento do conglomerado (IF.data)": 0.70, "Ativo total (R$ mi)": 0.70,
+             "Ativo YoY (%)": 0.60, "Chaves Pix (qtd)": 0.30, "Participa do Pix": 0.30,
+             "Open Finance": 0.03, "Fit Matera (heurística)": 0.90, "UF": 0.95}
+    abaixo = [(c, round(preenchimento(aut, c), 3), PISOS[c]) for c in COLS_CRITICAS
+              if preenchimento(aut, c) < PISOS[c]]
+    teste("F8 nenhuma coluna crítica abaixo do piso de preenchimento", not abaixo, str(abaixo))
+
+    anteriores_xlsx = sorted((PASTA / "relatorios").glob("mapeamento-bacen-*.xlsx"))[:-1]
+    if anteriores_xlsx:
+        wb_ant = load_workbook(anteriores_xlsx[-1], read_only=True, data_only=True)
+        aut_ant = le_aba(wb_ant, "Autorizadas")
+        quedas = []
+        for c in COLS_CRITICAS:
+            if c in (aut_ant[0].keys() if aut_ant else []):
+                agora, antes = preenchimento(aut, c), preenchimento(aut_ant, c)
+                if antes - agora > 0.10:
+                    quedas.append((c, round(antes, 2), round(agora, 2)))
+        teste(f"F9 nenhuma coluna perdeu >10 pontos de preenchimento vs "
+              f"{anteriores_xlsx[-1].stem[-10:]}", not quedas, str(quedas))
+    else:
+        teste("F9 comparação de preenchimento com a planilha anterior", True,
+              "primeira planilha — nada a comparar")
 
     # ================= RESUMO =================
     total = len(RESULTADOS)

@@ -54,10 +54,91 @@ else:
 HIST_DIR = OUT_DIR / "historico"
 REL_DIR = OUT_DIR / "relatorios"
 
-# OPCIONAL: caminho de uma pasta compartilhada/sincronizada (OneDrive, Teams).
-# Se preenchido, cada execução copia a planilha, o resumo e o dashboard pra lá.
-# Ex.: PASTA_COMPARTILHADA = r"C:\Users\<seu.usuario>\OneDrive - Matera\MI\radar-bacen"
-PASTA_COMPARTILHADA = r""
+# ---------------------------------------------------------------- configuração
+# As opções ajustáveis moram em <base>\config.json, NÃO no código: editar o .py não
+# tem efeito nenhum para quem roda pelo .exe (que é um pacote fechado). O arquivo é
+# criado com os valores padrão na primeira execução.
+CONFIG_PADRAO = {
+    "_ajuda": "Edite os valores abaixo e salve. Vale para o .exe e para o .py. "
+              "Apague o arquivo para voltar ao padrão.",
+    "pasta_compartilhada": "",
+    "_ajuda_pasta_compartilhada": "Caminho de uma pasta OneDrive/Teams sincronizada. "
+                                  "Se preenchido, cada execução copia planilha, resumo e "
+                                  "dashboard para lá. Vazio = desligado. "
+                                  "Ex.: C:\\Users\\voce\\OneDrive - Matera\\MI\\radar-bacen",
+    "queda_tolerada_pct": 10,
+    "_ajuda_queda_tolerada_pct": "Queda de volume (%) em relação à última execução sadia "
+                                 "que ainda é considerada normal. Acima disso a fonte é "
+                                 "tratada como degradada.",
+    "crescimento_maximo_plausivel_pct": 300,
+    "_ajuda_crescimento_maximo_plausivel_pct": "No ranking de crescimento, variação acima "
+                                               "deste valor é tratada como reorganização "
+                                               "societária e sai do ranking (fica contada "
+                                               "numa linha à parte).",
+    "dias_defasagem_alerta": {"pix": 7, "chaves": 45, "processos": 62,
+                              "seg_oficial": 400, "ifdata": 200},
+    "_ajuda_dias_defasagem_alerta": "Defasagem máxima aceitável, em dias, entre a data-base "
+                                    "de cada fonte e hoje. Acima disso o radar avisa que o "
+                                    "dado está velho.",
+}
+
+
+def carrega_config():
+    """Lê <base>\\config.json, criando-o com os padrões se não existir."""
+    caminho = OUT_DIR / "config.json"
+    cfg = dict(CONFIG_PADRAO)
+    if caminho.exists():
+        try:
+            # utf-8-sig, não utf-8: o Bloco de Notas do Windows — o editor que o manual
+            # manda usar — grava BOM, e json.loads recusa BOM. Sem isso a edição da
+            # pessoa seria descartada e ela veria a ferramenta ignorar o que configurou.
+            do_usuario = json.loads(caminho.read_text(encoding="utf-8-sig"))
+            if not isinstance(do_usuario, dict):
+                raise json.JSONDecodeError("o arquivo não é um conjunto de opções", "", 0)
+            for chave, valor in do_usuario.items():
+                if chave.startswith("_"):
+                    continue
+                if chave in cfg:
+                    cfg[chave] = valor
+                else:
+                    print(f"  AVISO: opção desconhecida em config.json ignorada: {chave}")
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+            aviso(f"config.json não pôde ser lido ({e}) — SUAS EDIÇÕES FORAM IGNORADAS "
+                  f"nesta execução e os valores padrão estão em uso. Verifique se faltou "
+                  f"vírgula ou aspas; ou apague o arquivo para recriá-lo do zero.")
+    else:
+        try:
+            caminho.write_text(json.dumps(CONFIG_PADRAO, ensure_ascii=False, indent=2),
+                               encoding="utf-8")
+            print(f"  config.json criado em {caminho.name} (valores padrão).")
+        except OSError:
+            pass
+    return cfg
+
+
+CONFIG = {}          # preenchido no início de main()
+_CFG_AVISADO = set()
+
+
+def cfg_num(chave, minimo, maximo):
+    """Valor numérico do config dentro de uma faixa válida, ou o padrão com aviso.
+
+    Sem a faixa, um valor absurdo digitado por engano (ex.: teto de crescimento
+    negativo) esvaziaria um ranking inteiro sem nenhum sinal para quem lê a planilha.
+    """
+    padrao = float(CONFIG_PADRAO[chave])
+    bruto = CONFIG.get(chave, padrao)
+    try:
+        valor = float(bruto)
+    except (TypeError, ValueError):
+        valor = None
+    if valor is None or not (minimo <= valor <= maximo):
+        if chave not in _CFG_AVISADO:
+            _CFG_AVISADO.add(chave)
+            aviso(f"config.json: '{chave}' = {bruto!r} está fora da faixa aceitável "
+                  f"({minimo:g} a {maximo:g}) — usando o padrão {padrao:g}.")
+        return padrao
+    return valor
 OLINDA = "https://olinda.bcb.gov.br/olinda/servico"
 TIMEOUT = 300
 HEADERS = {"User-Agent": "matera-mapeamento-bacen/3.0"}
@@ -86,6 +167,15 @@ FIT_MATERA = [
     ("Agência de Fomento",                "Crédito / RegTech"),
     ("Administradora de Consórcio",       "Pagamentos (Pix)"),
     ("Sociedade Prestadora de Serviços de Ativos Virtuais", "Digital Twin / Pagamentos"),
+    # tipos de mercado de capitais: menos aderentes ao core bancário, mas consomem
+    # tesouraria, risco e conformidade regulatória
+    ("Sociedade Distribuidora de TVM",    "Tesouraria Avançada / Riscos / RegTech"),
+    ("Sociedade Corretora de TVM",        "Tesouraria Avançada / Riscos / RegTech"),
+    ("Sociedade Corretora de Câmbio",     "Tesouraria Avançada / RegTech"),
+    ("Sociedade de Arrendamento Mercantil", "Crédito / RegTech"),
+    ("Associação de Poupança e Empréstimo", "Core / Crédito"),
+    ("Banco de Desenvolvimento",          "Crédito / RegTech"),
+    ("BNDES",                             "Crédito / RegTech"),
 ]
 
 
@@ -136,8 +226,11 @@ def odata_simples(servico, recurso, top=200000):
     return data["value"] if data else None
 
 
-QUEDA_TOLERADA = 0.10          # queda de até 10% vs a última execução sadia é normal
 SAUDE = {}                     # nome_fonte -> True/False desta execução
+
+
+def queda_tolerada():
+    return cfg_num("queda_tolerada_pct", 1, 90) / 100
 
 
 def _volumes_path():
@@ -178,13 +271,69 @@ def checa(nome_fonte, rows, rotulo):
         saudavel = False
     anterior = VOLUMES_ANTERIORES.get(nome_fonte)
     if saudavel and isinstance(anterior, int) and anterior > 0:
-        if n < anterior * (1 - QUEDA_TOLERADA):
+        if n < anterior * (1 - queda_tolerada()):
             aviso(f"{rotulo}: {n} registros contra {anterior} na última execução sadia "
                   f"(queda de {(1 - n / anterior) * 100:.0f}%) — tratada como fonte "
                   f"degradada; colunas e comparações dependentes ficam suspensas.")
             saudavel = False
     SAUDE[nome_fonte] = saudavel
     return rows
+
+
+def _data_de(texto):
+    """Interpreta as várias formas de data-base que as fontes do BCB publicam."""
+    s = str(texto or "").strip()
+    if not s or s == "indisponível":
+        return None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y-%m"):
+        try:
+            d = dt.datetime.strptime(s, fmt).date()
+            if fmt == "%Y-%m":       # mês -> último dia do mês
+                prox = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+                d = prox - dt.timedelta(days=1)
+            return d
+        except ValueError:
+            pass
+    if len(s) == 6 and s.isdigit():          # AAAAMM (trimestre do IF.data)
+        ano, mes = int(s[:4]), int(s[4:])
+        prox = dt.date(ano + (mes == 12), 1 if mes == 12 else mes + 1, 1)
+        return prox - dt.timedelta(days=1)
+    m = re.match(r"([a-zç]+)\s+de\s+(\d{4})", s.lower())   # "dezembro de 2025"
+    if m:
+        meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
+                 "agosto", "setembro", "outubro", "novembro", "dezembro"]
+        nome = m.group(1).replace("marco", "março")
+        if nome in meses:
+            mes, ano = meses.index(nome) + 1, int(m.group(2))
+            prox = dt.date(ano + (mes == 12), 1 if mes == 12 else mes + 1, 1)
+            return prox - dt.timedelta(days=1)
+    return None
+
+
+def checa_defasagem(hoje, datas_base):
+    """Avisa quando a data-base de uma fonte está mais velha que o normal.
+
+    Sem isso o radar aceita em silêncio um snapshot de chaves Pix de 45 dias ou um
+    IF.data de 6 trimestres atrás: a planilha sai completa, com aparência de atual,
+    e a defasagem só aparece enterrada no Leia-me.
+    """
+    limites = CONFIG.get("dias_defasagem_alerta") or {}
+    rotulos = {"pix": "participantes do Pix", "chaves": "chaves Pix por participante",
+               "processos": "processos em autorização", "seg_oficial": "segmentação oficial",
+               "ifdata": "IF.data (segmento e porte)"}
+    idades = {}
+    for fonte, texto in datas_base.items():
+        d = _data_de(texto)
+        if not d:
+            continue
+        dias = (hoje - d).days
+        idades[fonte] = dias
+        limite = limites.get(fonte)
+        if isinstance(limite, (int, float)) and dias > limite:
+            aviso(f"{rotulos.get(fonte, fonte)}: data-base {texto} tem {dias} dias "
+                  f"(normal até {int(limite)}) — o dado publicado está mais velho que o "
+                  f"habitual; confira se é atraso do BCB antes de usar em decisão.")
+    return idades
 
 
 # ---------------------------------------------------------------- coleta
@@ -1036,13 +1185,34 @@ def monta_visao_geral(autorizadas, proc, pix_linhas, of_linhas, regimes,
           [(a["Nome"], int(a["Chaves Pix (qtd)"]))
            for a in sorted(com_chaves, key=lambda x: -x["Chaves Pix (qtd)"])[:15]])
 
+    # Ranking de crescimento: variação de +7.000% é reorganização societária, não
+    # crescimento — deixá-la no topo tornava o ranking inútil para priorizar conta.
+    # Os outliers saem do ranking, mas o total omitido é declarado.
+    teto = cfg_num("crescimento_maximo_plausivel_pct", 10, 100000)
     cresc = [a for a in autorizadas
              if isinstance(a["Ativo YoY (%)"], (int, float))
              and isinstance(a["Ativo total (R$ mi)"], (int, float))
              and a["Ativo total (R$ mi)"] >= 100]  # corte: ativo >= R$ 100 mi
-    bloco("Top 15 crescimento do ativo YoY % (ativo ≥ R$ 100 mi)",
+    plausiveis = [a for a in cresc if a["Ativo YoY (%)"] <= teto]
+    outliers = [a for a in cresc if a["Ativo YoY (%)"] > teto]
+    bloco(f"Top 15 crescimento do ativo YoY % (ativo ≥ R$ 100 mi, até {teto:.0f}%)",
           [(a["Nome"], a["Ativo YoY (%)"])
-           for a in sorted(cresc, key=lambda x: -x["Ativo YoY (%)"])[:15]])
+           for a in sorted(plausiveis, key=lambda x: -x["Ativo YoY (%)"])[:15]])
+    if outliers:
+        bloco("Fora do ranking de crescimento %", [
+            (f"instituições com variação acima de {teto:.0f}% (provável reorganização "
+             f"societária, não crescimento orgânico) — ver aba Autorizadas", len(outliers))])
+
+    # crescimento em REAIS: imune a base pequena, é o que dimensiona a oportunidade
+    ganho = []
+    for a in autorizadas:
+        yoy, ativo = a["Ativo YoY (%)"], a["Ativo total (R$ mi)"]
+        if isinstance(yoy, (int, float)) and isinstance(ativo, (int, float)) and yoy > -100:
+            anterior_mi = ativo / (1 + yoy / 100)
+            if anterior_mi > 0:
+                ganho.append((a["Nome"], round(ativo - anterior_mi, 1)))
+    bloco("Top 15 crescimento do ativo em R$ mi (variação absoluta no ano)",
+          sorted(ganho, key=lambda x: -x[1])[:15])
 
     inicio_ano = {}
     for a in autorizadas:
@@ -1075,6 +1245,8 @@ def estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod, processos,
             (a["cnpj8"] or f"id:{a['raw'].get('codigoIdentificadorBacen', a['nome'])}"): {
                 "nome": a["nome"],
                 "tipo": a["raw"].get("descricaoTipoEntidadeSupervisionada") or "",
+                "situacao": a["raw"].get("descricaoTipoSituacaoPessoaJuridica") or "",
+                "uf": a["raw"].get("nomeDaUnidadeFederativa") or "",
                 "seg_oficial": mapa_oficial.get(a["cnpj8"], ""),
                 "seg_ifdata": seg_prudencial(por_cnpj8.get(a["cnpj8"]), por_cod)[0],
             } for a in ativas},
@@ -1152,6 +1324,33 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
     for c in sorted(set(ant) - set(atu)):
         linhas.append({"Categoria": "Deixou de ser autorizada", "Item": ant[c]["nome"],
                        "Detalhe": f"situação atual: {situacao_hoje.get(c, 'não consta mais no cadastro')}"})
+    # --- mudanças na MESMA instituição: os eventos mais acionáveis para prospecção,
+    # porque indicam movimento estratégico (upgrade de licença, início de operação)
+    for c in sorted(set(atu) & set(ant)):
+        de_tipo, para_tipo = ant[c].get("tipo", ""), atu[c].get("tipo", "")
+        if de_tipo and para_tipo and de_tipo != para_tipo:
+            fit = fit_matera(para_tipo)
+            linhas.append({
+                "Categoria": "Mudou de tipo de licença",
+                "Item": atu[c]["nome"],
+                "Detalhe": f"{de_tipo} → {para_tipo}"
+                           + (f" | fit Matera agora: {fit}" if fit else "")})
+        de_sit, para_sit = ant[c].get("situacao", ""), atu[c].get("situacao", "")
+        if de_sit and para_sit and de_sit != para_sit:
+            if para_sit == "Autorizada em Atividade":
+                linhas.append({
+                    "Categoria": "Começou a operar",
+                    "Item": atu[c]["nome"],
+                    "Detalhe": f"saiu de '{de_sit}' — autorizada e agora em atividade"
+                               + (f" | {atu[c].get('tipo', '')}" if atu[c].get("tipo") else "")})
+            else:
+                linhas.append({"Categoria": "Mudou de situação", "Item": atu[c]["nome"],
+                               "Detalhe": f"{de_sit} → {para_sit}"})
+        de_nome, para_nome = ant[c].get("nome", ""), atu[c].get("nome", "")
+        if de_nome and para_nome and de_nome != para_nome:
+            linhas.append({"Categoria": "Mudou de razão social", "Item": para_nome,
+                           "Detalhe": f"antes: {de_nome}"})
+
     if comparavel("seg_oficial"):
         for c in sorted(set(atu) & set(ant)):
             de, para = ant[c].get("seg_oficial", ""), atu[c]["seg_oficial"]
@@ -1282,11 +1481,22 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
     com_chaves = sorted((a for a in autorizadas
                          if isinstance(a["Chaves Pix (qtd)"], (int, float))),
                         key=lambda x: -x["Chaves Pix (qtd)"])[:15]
-    cresc = sorted((a for a in autorizadas
-                    if isinstance(a["Ativo YoY (%)"], (int, float))
-                    and isinstance(a["Ativo total (R$ mi)"], (int, float))
-                    and a["Ativo total (R$ mi)"] >= 100),
+    teto_cresc = cfg_num("crescimento_maximo_plausivel_pct", 10, 100000)
+    elegiveis = [a for a in autorizadas
+                 if isinstance(a["Ativo YoY (%)"], (int, float))
+                 and isinstance(a["Ativo total (R$ mi)"], (int, float))
+                 and a["Ativo total (R$ mi)"] >= 100]
+    n_outliers = sum(1 for a in elegiveis if a["Ativo YoY (%)"] > teto_cresc)
+    cresc = sorted((a for a in elegiveis if a["Ativo YoY (%)"] <= teto_cresc),
                    key=lambda x: -x["Ativo YoY (%)"])[:15]
+    ganho_abs = []
+    for a in autorizadas:
+        yoy, ativo = a["Ativo YoY (%)"], a["Ativo total (R$ mi)"]
+        if isinstance(yoy, (int, float)) and isinstance(ativo, (int, float)) and yoy > -100:
+            base = ativo / (1 + yoy / 100)
+            if base > 0:
+                ganho_abs.append((a["Nome"], round(ativo - base, 1)))
+    ganho_abs = sorted(ganho_abs, key=lambda x: -x[1])[:15]
 
     ult_tri = migracoes[0]["Trimestre"] if migracoes else ""
     mig_tri = [m for m in migracoes if m["Trimestre"] == ult_tri][:15]
@@ -1365,7 +1575,10 @@ chaves Pix {meta['db_chaves']} · fonte: dados abertos BCB</p></header>
 <div class="card"><h2>Top 15 — chaves Pix (snapshot {esc(str(meta['db_chaves']))})</h2>
 {barras([(a['Nome'], a['Chaves Pix (qtd)']) for a in com_chaves], cor="#2aa876")}</div>
 <div class="card"><h2>Top 15 — crescimento do ativo YoY % (ativo ≥ R$ 100 mi)</h2>
-{barras([(a['Nome'], a['Ativo YoY (%)']) for a in cresc], unidade="%", cor="#c47f2a")}</div>
+{barras([(a['Nome'], a['Ativo YoY (%)']) for a in cresc], unidade="%", cor="#c47f2a")}
+{f"<p class='vazio'>+{n_outliers} instituições com variação acima de {teto_cresc:.0f}% ficaram fora: provável reorganização societária, não crescimento orgânico.</p>" if n_outliers else ""}</div>
+<div class="card"><h2>Top 15 — crescimento do ativo em R$ mi (no ano)</h2>
+{barras(ganho_abs, cor="#7b5ea7")}</div>
 <div class="card"><h2>Migrações de segmento — {esc(ult_tri) or 'último tri'}</h2>
 <table>{mig_html}</table></div>
 <div class="card full"><h2>Fila de autorização por segmento pretendido</h2>
@@ -1444,6 +1657,18 @@ COLS_SEGMENTO = {"Segmento individual (lista oficial)", "Segmento do conglomerad
                  "Segmento", "De", "Para"}
 
 
+def _idade(meta, fonte):
+    """' — 45 dias atrás' para a data-base ficar legível sem precisar fazer conta."""
+    dias = (meta.get("idades") or {}).get(fonte)
+    if not isinstance(dias, int):
+        return ""
+    if dias <= 0:
+        return " — de hoje"
+    if dias == 1:
+        return " — de ontem"
+    return f" — {dias} dias atrás"
+
+
 def escreve_excel(caminho, abas, metadados):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
@@ -1515,11 +1740,14 @@ def escreve_excel(caminho, abas, metadados):
         "",
         f"Gerado em: {m['gerado_em']}",
         f"Cadastro de entidades (BcBase): data-base {m['db_entidades']} (diário)",
-        f"Segmentação via IF.data + porte financeiro: data-base {m['db_ifdata']} (trimestral)",
-        f"Segmentação oficial do site BCB: data-base {m['db_seg_oficial']}",
-        f"Processos em autorização: data-base {m['db_processos']} (mensal)",
-        f"Participantes do Pix: CSV de {m['db_pix']} (diário)",
-        f"Chaves Pix por participante: snapshot de {m['db_chaves']}",
+        f"Segmentação via IF.data + porte financeiro: data-base {m['db_ifdata']}"
+        f" (trimestral){_idade(m, 'ifdata')}",
+        f"Segmentação oficial do site BCB: data-base {m['db_seg_oficial']}"
+        f"{_idade(m, 'seg_oficial')}",
+        f"Processos em autorização: data-base {m['db_processos']} (mensal)"
+        f"{_idade(m, 'processos')}",
+        f"Participantes do Pix: CSV de {m['db_pix']} (diário){_idade(m, 'pix')}",
+        f"Chaves Pix por participante: snapshot de {m['db_chaves']}{_idade(m, 'chaves')}",
         f"Migrações de segmento: histórico trimestral desde {PRIMEIRO_TRI_SEGMENTACAO}",
         "",
     ]
@@ -1534,8 +1762,13 @@ def escreve_excel(caminho, abas, metadados):
         "Como atualizar: dê dois cliques em 'Atualizar mapeamento BACEN.exe' (ou no .bat) na",
         "pasta principal da ferramenta. Planilhas datadas e novidades-<data>.txt ficam em",
         "relatorios\\; o dashboard-bacen.html fica na pasta principal, sempre o mais recente.",
-        "Cada execução compara com a anterior (aba Novidades; estados em historico\\). Para",
-        "espelhar numa pasta OneDrive/Teams, preencha PASTA_COMPARTILHADA em codigo\\<script>.",
+        "Cada execução compara com a anterior (aba Novidades; estados em historico\\).",
+        "",
+        "AJUSTES: edite o arquivo config.json na pasta principal (abre no Bloco de Notas).",
+        "Vale tanto para o .exe quanto para o .py. Lá ficam: a pasta compartilhada para",
+        "espelhar os arquivos (OneDrive/Teams), a tolerância de queda de volume das fontes,",
+        "o teto de crescimento plausível do ranking e os limites de defasagem que disparam",
+        "aviso. Apague o config.json para voltar aos padrões.",
         "",
         "COLUNA 'FIT MATERA': heurística de marketing (tipo de entidade -> produtos com",
         "melhor encaixe). É configurável no topo do script (lista FIT_MATERA) e NÃO é",
@@ -1586,6 +1819,8 @@ def main():
     t0 = time.time()
     HIST_DIR.mkdir(exist_ok=True)
     VOLUMES_ANTERIORES = carrega_volumes()
+    global CONFIG
+    CONFIG = carrega_config()
     print("Baixando dados abertos do BCB em paralelo (1-3 min; 1ª vez ~5 min pelo histórico)...")
 
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -1653,6 +1888,12 @@ def main():
         volumes["_db_ifdata"] = max(str(VOLUMES_ANTERIORES.get("_db_ifdata") or ""), db_ifdata)
     salva_volumes(volumes)
 
+    # dado velho é tão perigoso quanto dado errado: aqui a defasagem deixa de ficar
+    # apenas enterrada no Leia-me e passa a virar aviso destacado
+    idades = checa_defasagem(hoje, {"pix": db_pix, "chaves": db_chaves,
+                                    "processos": db_processos, "ifdata": db_ifdata,
+                                    "seg_oficial": db_seg_oficial})
+
     estado = estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod,
                           processos, pix_rows, of_rows, db_seg_oficial,
                           fontes_ok=fontes_ok, db_ifdata=db_ifdata,
@@ -1673,6 +1914,7 @@ def main():
         "db_entidades": hoje.strftime("%d/%m/%Y"),
         "db_ifdata": db_ifdata, "db_seg_oficial": db_seg_oficial,
         "db_processos": db_processos, "db_pix": db_pix, "db_chaves": db_chaves,
+        "idades": idades,
         "n_autorizadas": len(autorizadas), "n_processos": len(proc),
         "n_pix": len(pix_linhas), "n_of": len(of_linhas),
         "n_regimes": len(regimes), "n_coops": len(coop_linhas),
@@ -1691,8 +1933,9 @@ def main():
     escreve_dashboard(dash, autorizadas, proc, pix_linhas, of_linhas, regimes,
                       migracoes, novidades, fila, meta)
 
-    if PASTA_COMPARTILHADA:
-        destino = Path(PASTA_COMPARTILHADA)
+    pasta_compartilhada = str(CONFIG.get("pasta_compartilhada") or "").strip()
+    if pasta_compartilhada:
+        destino = Path(pasta_compartilhada)
         falhas = []
         try:
             destino.mkdir(parents=True, exist_ok=True)

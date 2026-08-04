@@ -1,0 +1,17 @@
+{
+  "_ajuda": "Edite os valores abaixo e salve. Vale para o .exe e para o .py. Apague o arquivo para voltar ao padrão.",
+  "pasta_compartilhada": "",
+  "_ajuda_pasta_compartilhada": "Caminho de uma pasta OneDrive/Teams sincronizada. Se preenchido, cada execução copia planilha, resumo e dashboard para lá. Vazio = desligado. Ex.: C:\\Users\\voce\\OneDrive - Matera\\MI\\radar-bacen",
+  "queda_tolerada_pct": 10,
+  "_ajuda_queda_tolerada_pct": "Queda de volume (%) em relação à última execução sadia que ainda é considerada normal. Acima disso a fonte é tratada como degradada.",
+  "crescimento_maximo_plausivel_pct": 300,
+  "_ajuda_crescimento_maximo_plausivel_pct": "No ranking de crescimento, variação acima deste valor é tratada como reorganização societária e sai do ranking (fica contada numa linha à parte).",
+  "dias_defasagem_alerta": {
+    "pix": 7,
+    "chaves": 45,
+    "processos": 62,
+    "seg_oficial": 400,
+    "ifdata": 200
+  },
+  "_ajuda_dias_defasagem_alerta": "Defasagem máxima aceitável, em dias, entre a data-base de cada fonte e hoje. Acima disso o radar avisa que o dado está velho."
+}

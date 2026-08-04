@@ -11,7 +11,7 @@ financeiro brasileiro — e o que mudou desde a última execução.
 
 | Onde | O quê |
 |---|---|
-| raiz | `Atualizar mapeamento BACEN.exe`/`.bat` (execução), `dashboard-bacen.html` (sempre o mais recente), manual e este README |
+| raiz | `Atualizar mapeamento BACEN.exe`/`.bat` (execução), `config.json` (ajustes), `dashboard-bacen.html` (sempre o mais recente), manual e este README |
 | `relatorios/` | `mapeamento-bacen-<data>.xlsx` (15 abas) e `novidades-<data>.txt` (resumo pra colar no Teams) — um por dia de execução |
 | `codigo/` | o script gerador e a bateria de testes |
 | `historico/` | caches e estados internos do radar (não mexer) |
@@ -36,18 +36,40 @@ pip install pyinstaller
 pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" codigo/atualizar_mapeamento_bacen.py
 ```
 
-Validação dos dados: `python codigo/testes_validacao.py` (37 testes em 5 camadas,
-incluindo reverificação por amostra contra as APIs do BCB ao vivo).
+Validação dos dados: `python codigo/testes_validacao.py` — 48 testes em 6 camadas
+(integridade, consistência entre abas, reverificação por amostra estratificada contra as
+APIs do BCB ao vivo, âncoras de mercado, caça a erros e cobertura das abas + pisos de
+preenchimento). Rode após qualquer mudança no gerador.
 
-## Configuração (topo de `codigo/atualizar_mapeamento_bacen.py`)
+## Configuração — `config.json` na raiz
 
-| Constante | Para quê |
+Criado com os padrões na primeira execução. Vale igual para o `.exe` e para o `.py`
+(editar o código-fonte não tem efeito para quem roda o executável). Apague o arquivo
+para voltar aos padrões.
+
+| Opção | Para quê |
 |---|---|
-| `PASTA_COMPARTILHADA` | Espelhar os arquivos gerados numa pasta OneDrive/Teams (vazio = desligado) |
-| `FIT_MATERA` | Heurística tipo de instituição → produtos Matera (editável à vontade) |
-| `MINIMOS` | Volumes mínimos por fonte (validação de sanidade) |
-| `PRIMEIRO_TRI_SEGMENTACAO` | Início do histórico de migrações (`201803`) |
-| `_ABREV` | Abreviações usadas no cruzamento por nome com a lista oficial |
+| `pasta_compartilhada` | Espelhar os arquivos gerados numa pasta OneDrive/Teams (vazio = desligado) |
+| `queda_tolerada_pct` | Queda de volume de uma fonte, vs a última execução sadia, ainda considerada normal (padrão 10) |
+| `crescimento_maximo_plausivel_pct` | Acima disso o crescimento é tratado como reorganização societária e sai do ranking (padrão 300) |
+| `dias_defasagem_alerta` | Defasagem máxima aceitável da data-base de cada fonte, em dias, antes de virar aviso |
+
+Ajustes que continuam no código (`codigo/atualizar_mapeamento_bacen.py`): `FIT_MATERA`
+(heurística tipo → produtos), `MINIMOS` (piso absoluto por fonte),
+`PRIMEIRO_TRI_SEGMENTACAO` e `_ABREV`/`_UFS` (cruzamento por nome). Quem roda pelo `.exe`
+precisa reempacotar após mexer nesses.
+
+## Proteções contra dado errado
+
+- **Join de CNPJ**: `cnpj8_de()` nunca converte vazio em `00000000` (que é o CNPJ raiz real
+  do Banco do Brasil) — a armadilha que já causou 35 instituições marcadas erradas.
+- **Sanidade por fonte**: piso absoluto **e** queda relativa à última execução sadia
+  (`historico/volumes-fontes.json`); fonte degradada suspende as colunas e comparações dela.
+- **Diff protegido**: cada seção das Novidades só é comparada quando a fonte estava sadia nas
+  **duas** execuções — o estado guarda `fontes_ok`, então falha de rede não envenena a semana seguinte.
+- **Cache com revalidação**: os 2 trimestres mais recentes do IF.data são sempre rebaixados,
+  porque o BCB revisa o cadastro por semanas depois de publicar.
+- **Defasagem visível**: a idade de cada data-base sai no Leia-me e vira aviso quando passa do limite.
 
 ## Fontes (todas públicas, licença ODbL)
 
