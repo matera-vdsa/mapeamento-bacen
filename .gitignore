@@ -4,6 +4,9 @@ dashboard-bacen.html
 mapeamento-bacen-*.xlsx
 novidades-*.txt
 
+# ajustes locais do usuário (o script recria com os padrões na 1a execução)
+config.json
+
 # memória/caches locais do radar (dados por máquina)
 historico/
 
