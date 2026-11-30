@@ -470,6 +470,29 @@ def main():
           {n["Nome (como publicado)"] for n in nc_recalc} == nomes_nc,
           f"aba={len(nomes_nc)} recalc={len(nc_recalc)}")
 
+    # D7 — o histórico de migrações tem de refletir a fonte ATUAL. O BCB revisa trimestres
+    # antigos: em nov/2026 um terço das migrações do cache de julho não existia mais na
+    # fonte. Confere 2 trimestres antigos sorteados (rotativo pela data da planilha).
+    sr_cache = json.loads((PASTA / "historico" / "ifdata-sr-cache.json").read_text(encoding="utf-8"))
+    antigos = sorted(sr_cache["quarters"])[:-2]
+    sorteados = random.Random(arq.stem).sample(antigos, min(2, len(antigos)))
+    divergencias = []
+    for q in sorteados:
+        rows_q = fetch(f"{OLINDA}/IFDATA/versao/v1/odata/IfDataCadastro(AnoMes=@AnoMes)",
+                       {"@AnoMes": q, "$format": "json", "$top": 200000})["value"]
+        vivo_q, cache_q = _ger._resolve_sr_trimestre(rows_q), sr_cache["quarters"][q]
+        chaves_q = set(vivo_q) | set(cache_q)
+        dif = sum(1 for k in chaves_q if vivo_q.get(k) != cache_q.get(k))
+        divergencias.append((q, dif, len(chaves_q)))
+    # estrito: uma revisão em massa do BCB dá ~0,2% de diferença por trimestre, então
+    # qualquer limiar de tolerância deixaria passar exatamente o caso que importa
+    total_dif = sum(d for _, d, _ in divergencias)
+    teste(f"D7 histórico de migrações == fonte atual (cache versão {sr_cache.get('versao_em')}, "
+          f"trimestres {', '.join(sorteados)})",
+          bool(sr_cache.get("versao_em")) and total_dif == 0,
+          f"divergência (trimestre, registros diferentes, total): {divergencias} — "
+          f"apague historico\\ifdata-sr-cache.json para forçar a revalidação")
+
     # ================= E. CAÇA A ERROS NOVOS =================
     print("--- E. Caça a erros novos")
 

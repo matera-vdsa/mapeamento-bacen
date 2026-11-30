@@ -669,8 +669,57 @@ def coleta_migracoes(hoje, db_ifdata):
 
     alvo = [q for q in _quarters_desde(PRIMEIRO_TRI_SEGMENTACAO, hoje)
             if q <= db_ifdata] if db_ifdata != "indisponível" else []
+
+    # Revalidação COMPLETA a cada 30 dias. Em nov/2026 ficou claro que o BCB revisa
+    # trimestres antigos, não só os recentes: um terço das migrações do cache de julho
+    # não existia mais na fonte (segmento revisto ou instituição retirada). A troca é
+    # atômica — ou todos os trimestres vêm juntos, ou o histórico anterior fica inteiro —
+    # porque misturar trimestres de versões diferentes cria migrações falsas na fronteira.
+    try:
+        idade_cache = (hoje - dt.date.fromisoformat(cache.get("versao_em") or "")).days
+    except ValueError:
+        idade_cache = None
+    # Detecção de deriva: confere 2 trimestres antigos sorteados contra a fonte. Uma
+    # revisão em massa do BCB espalha ~0,2% de diferença por trimestre — invisível para
+    # qualquer limiar de tolerância, mas basta UMA diferença para provar que o cache envelheceu.
+    deriva = None
+    antigos = [q for q in alvo[:-2] if q in cache["quarters"]]
+    if antigos and idade_cache is not None and idade_cache <= 30:
+        import random as _random
+        sorteio = _random.Random(hoje.isoformat()).sample(antigos, min(2, len(antigos)))
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            amostras = list(ex.map(_fetch_ifdata_cadastro, sorteio))
+        for q, rows in zip(sorteio, amostras):
+            if rows and _resolve_sr_trimestre(rows) != cache["quarters"][q]:
+                deriva = q
+                break
+    if alvo and (idade_cache is None or idade_cache > 30 or deriva):
+        motivo = ("primeira execução" if not cache["quarters"] else
+                  "cache sem data de versão" if idade_cache is None else
+                  f"o BCB revisou o trimestre {deriva[:4]}-{deriva[4:]}" if deriva else
+                  f"cache com {idade_cache} dias")
+        print(f"  Histórico de segmentação: revalidando os {len(alvo)} trimestres "
+              f"({motivo}) — leva 1 a 3 minutos...")
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            resultados = list(ex.map(_fetch_ifdata_cadastro, alvo))
+        if all(resultados):
+            novo = {"quarters": {}, "nomes": dict(cache.get("nomes") or {}),
+                    "versao_em": hoje.isoformat()}
+            for anomes, rows in zip(alvo, resultados):
+                novo["quarters"][anomes] = _resolve_sr_trimestre(rows)
+                for r in rows:
+                    if r.get("Td") == "I" and str(r["CodInst"]).isdigit():
+                        novo["nomes"][str(r["CodInst"]).zfill(8)] = r.get("NomeInstituicao") or ""
+            cache = novo
+            cache_path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        else:
+            aviso(f"Histórico IF.data: {sum(1 for r in resultados if not r)} trimestre(s) não "
+                  f"baixaram na revalidação completa — mantido o histórico anterior inteiro "
+                  f"(a aba Migrações pode estar desatualizada); tenta de novo na próxima execução.")
+
     quentes = set(alvo[-2:])   # sujeitos a revisão pelo BCB -> sempre rebaixados
-    faltam = [q for q in alvo if q not in cache["quarters"] or q in quentes]
+    faltam = [q for q in alvo if q not in cache["quarters"]
+              or (q in quentes and cache.get("versao_em") != hoje.isoformat())]
     if faltam:
         novos = [q for q in faltam if q not in cache["quarters"]]
         print(f"  Histórico de segmentação: baixando {len(faltam)} trimestre(s) "
