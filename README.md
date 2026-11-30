@@ -36,7 +36,7 @@ pip install pyinstaller
 pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" codigo/atualizar_mapeamento_bacen.py
 ```
 
-Validação dos dados: `python codigo/testes_validacao.py` — 48 testes em 6 camadas
+Validação dos dados: `python codigo/testes_validacao.py` — 54 testes em 6 camadas
 (integridade, consistência entre abas, reverificação por amostra estratificada contra as
 APIs do BCB ao vivo, âncoras de mercado, caça a erros e cobertura das abas + pisos de
 preenchimento). Rode após qualquer mudança no gerador.
