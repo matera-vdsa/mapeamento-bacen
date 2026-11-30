@@ -1,0 +1,29 @@
+codigo/atualizar_mapeamento_bacen.py
+  s_9520d7d2961fd4::t_3388d5fa312e93 42-50,544,570
+  s_9520d7d2961fd4::t_64e718b5d59a3b 238-239
+  s_9520d7d2961fd4::t_8a23ff26232888 539,545-552,569
+  s_9520d7d2961fd4::t_e639c0d446d563 2101
+  s_9520d7d2961fd4::t_12a16bfe634072 2053-2055
+  s_9520d7d2961fd4::t_1e60279d9bf1e7 268,314-329,525-538,540-543,553-568,571-637,640,1998-2000,2052,2056-2064,2110
+codigo/testes_validacao.py
+  s_9520d7d2961fd4::t_0f5910ba78ce84 408-425
+  s_9520d7d2961fd4::t_16173f39149801 238-243,394-397,404-405,426,432-445
+codigo/conglomerados_semente.py
+  s_9520d7d2961fd4::t_a3609357983215 1-142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7a566655d3cc303a5caeb1b8b596dbc0096da332",
+  "prompts": {},
+  "sessions": {
+    "s_9520d7d2961fd4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "222ab8f3-3b15-49da-a9a1-77cb060e0920",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Vitor da Silva Ammari <vitor.ammari@matera.com>"
+    }
+  }
+}
