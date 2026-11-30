@@ -235,6 +235,12 @@ def main():
         anomes = max(json.load(f)["quarters"])
     ifd = fetch(f"{OLINDA}/IFDATA/versao/v1/odata/IfDataCadastro(AnoMes=@AnoMes)",
                 {"@AnoMes": anomes, "$format": "json", "$top": 200000})["value"]
+    sys.path.insert(0, str(PASTA / "codigo"))
+    import atualizar_mapeamento_bacen as _ger
+    _ger.HIST_DIR = PASTA / "historico"
+    _ger.REL_DIR = PASTA / "relatorios"
+    n_td_c_fonte = sum(1 for r in ifd if r.get("Td") == "C")
+    ifd, _n_recon, _ = _ger.completa_conglomerados(ifd, dict(_ger.carrega_nomes_conglomerados()))
     ifd_por_cnpj8 = {str(r["CodInst"]).zfill(8): r for r in ifd
                      if r.get("Td") == "I" and str(r["CodInst"]).isdigit()}
     ifd_por_cod = {r["CodInst"]: r for r in ifd}
@@ -385,27 +391,58 @@ def main():
             err.append((a["Nome"], a["Segmento do conglomerado (IF.data)"], f"esperado {seg}"))
     teste("D1 âncoras: 6 grandes = S1, Nubank IP = S2, CNPJs corretos", not err, str(err))
 
-    # conglomerados PRUDENCIAIS (códigos referenciados em CodConglomeradoPrudencial)
-    # com Sr=S1 devem ser exatamente os 6 grandes. Instituições S1 sem código de
-    # conglomerado existem na fonte (lacuna do IF.data), mas conglomerado S1 extra, não.
+    # conglomerados PRUDENCIAIS com Sr=S1 devem ser exatamente os 6 grandes. Desde
+    # out-nov/2026 o BCB não publica os registros de grupo (Td='C'); o teste usa os
+    # registros reconstruídos a partir dos membros — a mesma regra do gerador, validada
+    # 131/131 contra o último gabarito oficial (segmento, nome e líder).
     cods_prudenciais = {r.get("CodConglomeradoPrudencial") for r in ifd
                         if r.get("CodConglomeradoPrudencial")}
     congl_s1 = sorted((r["NomeInstituicao"] or "").replace(" - PRUDENCIAL", "")
                       for r in ifd if r.get("Td") == "C" and r.get("Sr") == "S1"
                       and r["CodInst"] in cods_prudenciais)
     esperados = ["BB", "BRADESCO", "BTG PACTUAL", "CAIXA ECONÔMICA FEDERAL", "ITAU", "SANTANDER"]
-    teste("D2 conglomerados prudenciais S1 == os 6 grandes (BB, Bradesco, BTG, Caixa, Itaú, Santander)",
+    teste(f"D2 conglomerados prudenciais S1 == os 6 grandes "
+          f"({'publicados pelo BCB' if n_td_c_fonte else 'reconstruídos dos membros'})",
           congl_s1 == esperados, f"encontrados: {congl_s1}")
+
+    # D2b — a aba Conglomerados não pode PERDER informação que existe na fonte (foi o
+    # sintoma visível quando o BCB tirou os registros de grupo: 130 linhas de "None").
+    # Nome: sempre. Segmento: sempre que algum membro tem segmento — há grupos de
+    # instituições de pagamento para os quais o próprio BCB não publica segmento.
+    seg_dos_membros = {}
+    for a in aut:
+        cod = a.get("Conglomerado prudencial")
+        if cod and a.get("Segmento do conglomerado (IF.data)"):
+            seg_dos_membros[cod] = a["Segmento do conglomerado (IF.data)"]
+    sem_nome = [c["Código"] for c in congl if not c["Conglomerado (IF.data)"]]
+    perdeu_seg = [c["Código"] for c in congl
+                  if not c["Segmento"] and c["Código"] in seg_dos_membros]
+    sem_seg_na_fonte = sum(1 for c in congl if not c["Segmento"]
+                           and c["Código"] not in seg_dos_membros)
+    teste(f"D2b aba Conglomerados não perde nome nem segmento que existem na fonte "
+          f"({sem_seg_na_fonte} grupo(s) sem segmento publicado pelo BCB)",
+          not sem_nome and not perdeu_seg,
+          f"sem nome: {sem_nome[:5]} | segmento perdido: {perdeu_seg[:5]}")
 
     grandes_pix = [a for c, a in aut_por_cnpj.items()
                    if c in ("60701190", "00000000", "60746948") and a["Participa do Pix"] != "Sim"]
     teste("D3 Itaú, BB e Bradesco participam do Pix", not grandes_pix,
           str([a["Nome"] for a in grandes_pix]))
 
-    avenue = [a for a in aut if "AVENUE SECURITIES BANCO" in a["Nome"]]
-    ok_av = avenue and avenue[0]["Segmento individual (lista oficial)"] == "S4" \
-        and avenue[0]["Segmento do conglomerado (IF.data)"] == "S1"
-    teste("D4 caso Avenue: S4 individual + S1 conglomerado (as duas visões preservadas)", bool(ok_av))
+    # D4 era um fato de mercado chumbado (Avenue: S4 individual, S1 conglomerado) e
+    # envelheceu: na lista oficial de jun/2026 a Avenue já não aparece em separado.
+    # A propriedade que importa é estrutural: as duas colunas vêm de fontes independentes,
+    # então devem CONCORDAR quase sempre (se caírem, o cruzamento por nome está atribuindo
+    # segmento errado) e DIVERGIR às vezes (se nunca divergirem, uma copia a outra).
+    ambos = [a for a in aut if a["Segmento individual (lista oficial)"]
+             and a["Segmento do conglomerado (IF.data)"]]
+    iguais = sum(1 for a in ambos if a["Segmento individual (lista oficial)"]
+                 == a["Segmento do conglomerado (IF.data)"])
+    concord = iguais / max(1, len(ambos))
+    teste(f"D4 as duas visões de segmento são independentes e coerentes "
+          f"({concord * 100:.1f}% de concordância em {len(ambos)}, {len(ambos) - iguais} divergências)",
+          len(ambos) >= 500 and concord >= 0.95 and iguais < len(ambos),
+          "concordância baixa = cruzamento atribuindo segmento errado; 100% = uma coluna copia a outra")
 
     # D5: regressão total do cruzamento por nome — recomputa o algoritmo a partir
     # das abas e exige que a coluna da planilha seja idêntica ao recomputado.

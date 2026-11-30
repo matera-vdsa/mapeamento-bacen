@@ -39,6 +39,15 @@ from pathlib import Path
 
 import requests
 
+# O console do Windows (cp1252/cp850) não sabe imprimir todo caractere. Sem isto, um aviso
+# com "→" num ramo raro — ou um texto digitado pela pessoa no config.json — derrubava a
+# execução inteira com UnicodeEncodeError, sem gerar planilha. Caractere impossível vira "?".
+for _fluxo in (sys.stdout, sys.stderr):
+    try:
+        _fluxo.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 # Estrutura de pastas:
 #   <base>\                    .exe/.bat, dashboard, manual (raiz da ferramenta)
 #   <base>\relatorios\         planilhas e novidades datadas
@@ -226,8 +235,8 @@ AVISOS = []
 
 
 def aviso(msg):
-    AVISOS.append(msg)
-    print(f"  AVISO: {msg}")
+    AVISOS.append(msg)                                     # versão completa: vai ao Excel
+    print(f"  AVISO: {msg.replace('→', '->')}")            # versão legível em qualquer console
 
 
 def fetch_json(url, params, tentativas=3, timeout=TIMEOUT):
@@ -256,6 +265,7 @@ def odata_simples(servico, recurso, top=200000):
 
 
 SAUDE = {}                     # nome_fonte -> True/False desta execução
+PENDENTES = {}                 # nome_fonte -> volume novo aguardando confirmação
 
 
 def queda_tolerada():
@@ -301,10 +311,22 @@ def checa(nome_fonte, rows, rotulo):
     anterior = VOLUMES_ANTERIORES.get(nome_fonte)
     if saudavel and isinstance(anterior, int) and anterior > 0:
         if n < anterior * (1 - queda_tolerada()):
-            aviso(f"{rotulo}: {n} registros contra {anterior} na última execução sadia "
-                  f"(queda de {(1 - n / anterior) * 100:.0f}%) — tratada como fonte "
-                  f"degradada; colunas e comparações dependentes ficam suspensas.")
-            saudavel = False
+            # Uma queda pode ser falha OU mudança legítima de patamar na fonte (o BCB já
+            # removeu registros de uma vez). Sem uma regra de aceite, a fonte ficaria
+            # "degradada" para sempre e as comparações dela nunca voltariam. Regra: se a
+            # execução ANTERIOR já viu o mesmo novo patamar (±2%), é mudança confirmada.
+            pendente = (VOLUMES_ANTERIORES.get("_pendente") or {}).get(nome_fonte)
+            if isinstance(pendente, int) and pendente > 0 and abs(n - pendente) <= pendente * 0.02:
+                aviso(f"{rotulo}: a fonte mudou de patamar — {anterior} → {n} registros, "
+                      f"confirmado em duas execuções seguidas. Aceito como o novo normal; as "
+                      f"comparações desta fonte voltam na próxima execução.")
+            else:
+                PENDENTES[nome_fonte] = n
+                aviso(f"{rotulo}: {n} registros contra {anterior} na última execução sadia "
+                      f"(queda de {(1 - n / anterior) * 100:.0f}%) — tratada como fonte "
+                      f"degradada; as comparações desta fonte ficam suspensas. Se o mesmo "
+                      f"patamar se repetir na próxima execução, ele é aceito como novo normal.")
+                saudavel = False
     SAUDE[nome_fonte] = saudavel
     return rows
 
@@ -500,8 +522,122 @@ def coleta_crescimento(db_ifdata, valores_atuais):
     return cresc
 
 
+def _nomes_conglomerados_path():
+    return HIST_DIR / "conglomerados-nomes.json"
+
+
+def carrega_nomes_conglomerados():
+    """Nome oficial de cada conglomerado prudencial, por código (ex.: C0080099 -> ITAU).
+
+    O BCB parou de publicar esses nomes no IF.data (ver completa_conglomerados). Eles
+    importam porque a lista oficial de segmentação usa exatamente esses nomes curtos
+    ("ITAU", "BB", "BRADESCO", "XP"), e é por eles que os grandes grupos recebem o
+    segmento individual. Na primeira vez, o cache é semeado com os nomes que o próprio
+    radar gravou nas planilhas enquanto o BCB ainda os publicava.
+    """
+    caminho = _nomes_conglomerados_path()
+    try:
+        nomes = json.loads(caminho.read_text(encoding="utf-8"))
+        if isinstance(nomes, dict) and nomes:
+            return nomes
+    except (json.JSONDecodeError, OSError):
+        pass
+    # semente versionada (instalação nova, sem histórico nem planilhas antigas — ex.: alguém
+    # do time rodando o .exe numa pasta vazia); as planilhas locais, se houver, completam
+    try:
+        from conglomerados_semente import NOMES as _SEMENTE
+        nomes = dict(_SEMENTE)
+    except ImportError:
+        nomes = {}
+    try:
+        from openpyxl import load_workbook
+        for arq in sorted(REL_DIR.glob("mapeamento-bacen-*.xlsx")):   # mais nova por último
+            try:
+                wb = load_workbook(arq, read_only=True)
+                if "Conglomerados" not in wb.sheetnames:
+                    continue
+                linhas = list(wb["Conglomerados"].values)
+                cols = list(linhas[0])
+                for l in linhas[1:]:
+                    d = dict(zip(cols, l))
+                    cod, nome = d.get("Código"), d.get("Conglomerado (IF.data)")
+                    if cod and nome and str(nome).strip() not in ("", "None"):
+                        nomes[str(cod)] = str(nome).strip()
+                wb.close()
+            except Exception:      # noqa: BLE001 - planilha antiga ilegível não impede nada
+                continue
+    except ImportError:
+        pass
+    if nomes:
+        salva_nomes_conglomerados(nomes)
+        print(f"  Nomes de conglomerado recuperados das planilhas anteriores: {len(nomes)}")
+    return nomes
+
+
+def salva_nomes_conglomerados(nomes):
+    HIST_DIR.mkdir(exist_ok=True)
+    _nomes_conglomerados_path().write_text(json.dumps(nomes, ensure_ascii=False, indent=0),
+                                           encoding="utf-8")
+
+
+def completa_conglomerados(rows, nomes_cache=None):
+    """Reconstrói um registro por conglomerado prudencial a partir dos seus membros.
+
+    Entre set/2026 e nov/2026 o BCB deixou de publicar os registros de conglomerado
+    (Td='C') no IfDataCadastro — em todos os trimestres, inclusive os antigos. Os códigos
+    continuam nos registros individuais (CodConglomeradoPrudencial) e o segmento (Sr)
+    passou a vir direto neles. Sem esta reconstrução, a herança de segmento, a aba
+    Conglomerados e o cruzamento da lista oficial pelos nomes de grupo deixam de funcionar.
+
+    Regras: se o BCB voltar a publicar o registro oficial, ele prevalece (e o nome vai para
+    o cache). Senão: segmento e Tcb = o valor mais frequente entre os membros; líder = o
+    mais frequente entre os membros; nome = o último publicado pelo BCB (cache) ou, para
+    grupo novo, o nome da instituição líder.
+    Devolve (rows + registros reconstruídos, quantos foram reconstruídos, divergências).
+    """
+    from collections import Counter
+    nomes_cache = nomes_cache if nomes_cache is not None else {}
+    oficiais = {r["CodInst"]: r for r in rows if r.get("Td") == "C"}
+    for cod, r in oficiais.items():
+        nome = (r.get("NomeInstituicao") or "").replace(" - PRUDENCIAL", "").strip()
+        if nome:
+            nomes_cache[cod] = nome
+    membros = {}
+    nome_por_raiz = {}
+    for r in rows:
+        if r.get("Td") != "I":
+            continue
+        if str(r.get("CodInst") or "").isdigit():
+            nome_por_raiz[str(r["CodInst"]).zfill(8)] = r.get("NomeInstituicao") or ""
+        cod = r.get("CodConglomeradoPrudencial")
+        if cod:
+            membros.setdefault(cod, []).append(r)
+
+    reconstruidos, divergentes = [], []
+    for cod, ms in membros.items():
+        if cod in oficiais:
+            continue
+
+        def moda(campo):
+            c = Counter(m.get(campo) for m in ms if m.get(campo))
+            return c.most_common(1)[0][0] if c else None
+
+        segmentos = {m.get("Sr") for m in ms if m.get("Sr")}
+        if len(segmentos) > 1:
+            divergentes.append((cod, sorted(segmentos)))
+        lider = moda("CnpjInstituicaoLider")
+        nome = nomes_cache.get(cod) or nome_por_raiz.get(str(lider or "").zfill(8), "")
+        reconstruidos.append({
+            "CodInst": cod, "Td": "C", "NomeInstituicao": nome,
+            "Sr": moda("Sr"), "Tcb": moda("Tcb"), "CnpjInstituicaoLider": lider,
+            "CodConglomeradoPrudencial": cod, "_reconstruido": True,
+        })
+    return rows + reconstruidos, len(reconstruidos), divergentes
+
+
 def _resolve_sr_trimestre(rows):
     """De um cadastro trimestral, resolve {cnpj8: segmento} (herdando do conglomerado)."""
+    rows, _, _ = completa_conglomerados(rows)
     por_cod = {r["CodInst"]: r for r in rows}
     out = {}
     for r in rows:
@@ -1859,6 +1995,9 @@ def escreve_excel(caminho, abas, metadados):
         "Portal: https://dadosabertos.bcb.gov.br",
         "",
         "Notas: IF.data é trimestral (S1-S5, porte e migrações refletem trimestres publicados).",
+        "Desde out-nov/2026 o BCB não publica mais os registros de conglomerado no IF.data. O radar",
+        "os reconstrói a partir dos membros: segmento = o da maioria dos membros; nome = o último",
+        "publicado pelo BCB (guardado em historico\\conglomerados-nomes.json) ou o da instituição líder.",
         "Teor das informações é declaratório das instituições ao BCB.",
     ]
     for i, t in enumerate(texto, 1):
@@ -1910,6 +2049,19 @@ def main():
                 f"(esperado >= {MINIMOS['entidades']}). Planilha NÃO gerada. Tente mais tarde.")
 
         ifdata, db_ifdata = f_ifdata.result()
+        nomes_congl = carrega_nomes_conglomerados()
+        # a referência de volume é o dado CRU da fonte: se contasse os conglomerados
+        # reconstruídos, a execução seguinte veria uma "queda" que não existe
+        n_ifdata_bruto = len(ifdata)
+        ifdata, n_reconstruidos, congl_divergentes = completa_conglomerados(ifdata, nomes_congl)
+        if n_reconstruidos:
+            salva_nomes_conglomerados(nomes_congl)
+            print(f"  Conglomerados reconstruídos a partir dos membros: {n_reconstruidos} "
+                  f"(o BCB deixou de publicá-los no IF.data)")
+        if congl_divergentes:
+            aviso(f"IF.data: {len(congl_divergentes)} conglomerado(s) com membros em segmentos "
+                  f"diferentes — usado o segmento da maioria. Ex.: "
+                  f"{', '.join(f'{c} {s}' for c, s in congl_divergentes[:3])}")
         f_valores = ex.submit(coleta_valores, db_ifdata)
         f_migracoes = ex.submit(coleta_migracoes, hoje, db_ifdata)
 
@@ -1946,7 +2098,7 @@ def main():
                  ("seg_oficial", "ifdata", "processos", "pix", "openfinance", "chaves",
                   "contatos", "valores", "entidades")}
     volumes = dict(VOLUMES_ANTERIORES)
-    for fonte, n in (("seg_oficial", len(seg_oficial)), ("ifdata", len(ifdata)),
+    for fonte, n in (("seg_oficial", len(seg_oficial)), ("ifdata", n_ifdata_bruto),
                      ("processos", len(processos)), ("pix", len(pix_rows)),
                      ("openfinance", len(of_rows)), ("chaves", len(chaves)),
                      ("contatos", len(contatos)), ("entidades", len(entidades)),
@@ -1955,6 +2107,7 @@ def main():
             volumes[fonte] = n
     if db_ifdata != "indisponível":
         volumes["_db_ifdata"] = max(str(VOLUMES_ANTERIORES.get("_db_ifdata") or ""), db_ifdata)
+    volumes["_pendente"] = dict(PENDENTES)     # só sobrevive se a queda se repetir
     salva_volumes(volumes)
 
     # dado velho é tão perigoso quanto dado errado: aqui a defasagem deixa de ficar
