@@ -48,6 +48,16 @@ for _fluxo in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
+# Rede da Matera: proxy Netskope com inspeção TLS. O bcb.gov.br passa direto, mas outros
+# hosts podem ser interceptados e o Python (bundle do certifi) recusaria o certificado
+# corporativo. O truststore valida pelo repositório de certificados do Windows — a
+# verificação continua ATIVA. Nunca usar verify=False.
+try:
+    import truststore as _truststore
+    _truststore.inject_into_ssl()
+except Exception:      # noqa: BLE001 - sem truststore, segue com o bundle padrão
+    pass
+
 # Estrutura de pastas:
 #   <base>\                    .exe/.bat, dashboard, manual (raiz da ferramenta)
 #   <base>\relatorios\         planilhas e novidades datadas
@@ -212,15 +222,31 @@ FIT_MATERA = [
     ("Sociedade Corretora de Câmbio",     "Tesouraria Avançada / RegTech"),
     ("Sociedade de Arrendamento Mercantil", "Crédito / RegTech"),
     ("Associação de Poupança e Empréstimo", "Core / Crédito"),
-    ("Banco de Desenvolvimento",          "Crédito / RegTech"),
     ("BNDES",                             "Crédito / RegTech"),
+    # bancos e entidades DOS sistemas cooperativos operam a plataforma do próprio sistema:
+    # não são alvo de Core como uma singular (antes, "Banco Múltiplo Cooperativo" casava por
+    # substring com "Banco Múltiplo" e o Banco Sicoob/Sicredi saíam como alvo de Core)
+    ("Banco Múltiplo Cooperativo",        "Avaliar caso a caso: banco de sistema cooperativo"),
+    ("Confederação de Serviços",          "Avaliar caso a caso: confederação de sistema cooperativo"),
 ]
 
+# Centrais e confederações de crédito vêm com o tipo "Cooperativa de Crédito" no cadastro;
+# só a classe (cadastro de cooperativas do BcBase) as separa das singulares.
+FIT_COOP_CLASSE = {
+    "Central": "Avaliar caso a caso: central de sistema cooperativo "
+               "(decide a plataforma das singulares)",
+    "Confederação": "Avaliar caso a caso: confederação de sistema cooperativo "
+                    "(decide a plataforma das singulares)",
+}
 
-def fit_matera(tipo):
-    tipo = tipo or ""
-    for chave, produtos in FIT_MATERA:
-        if chave.lower() in tipo.lower():
+
+def fit_matera(tipo, classe_coop=None):
+    if classe_coop in FIT_COOP_CLASSE:
+        return FIT_COOP_CLASSE[classe_coop]
+    tipo = (tipo or "").lower()
+    # chave mais longa primeiro: "Banco Múltiplo Cooperativo" antes de "Banco Múltiplo"
+    for chave, produtos in sorted(FIT_MATERA, key=lambda kv: -len(kv[0])):
+        if chave.lower() in tipo:
             return produtos
     return ""
 
@@ -239,15 +265,37 @@ def aviso(msg):
     print(f"  AVISO: {msg.replace('→', '->')}")            # versão legível em qualquer console
 
 
+FALHAS_REDE = {}      # host -> causa da última falha definitiva (diagnóstico)
+
+
+def _causa_legivel(exc=None, resposta=None):
+    """Traduz a falha para algo que oriente a ação. Antes, qualquer erro virava
+    'fonte instável ou mudou', fosse o BCB fora do ar, o proxy ou um endereço novo."""
+    if exc is not None:
+        if isinstance(exc, requests.exceptions.SSLError):
+            return "certificado recusado (proxy da rede interceptando TLS?)"
+        if isinstance(exc, requests.exceptions.Timeout):
+            return "tempo esgotado"
+        if isinstance(exc, requests.exceptions.ConnectionError):
+            return "sem conexão com o servidor"
+        return type(exc).__name__
+    if resposta is not None and not resposta.ok:
+        return f"HTTP {resposta.status_code}"
+    return "resposta não é JSON (página de erro ou de bloqueio)"
+
+
 def fetch_json(url, params, tentativas=3, timeout=TIMEOUT):
+    causa = None
     for i in range(tentativas):
         try:
             r = requests.get(url, params=params, timeout=timeout, headers=HEADERS)
             if r.ok and r.text.lstrip().startswith(("{", "[")):
                 return r.json()
-        except requests.RequestException:
-            pass
+            causa = _causa_legivel(resposta=r)
+        except requests.RequestException as e:
+            causa = _causa_legivel(exc=e)
         time.sleep(3 * (i + 1))
+    FALHAS_REDE[re.sub(r"^https?://([^/]+).*$", r"\1", url)] = causa
     return None
 
 
@@ -405,7 +453,9 @@ def coleta_entidades(hoje):
     rows = odata("BcBase/versao/v2", "EntidadesSupervisionadas",
                  "dataBase", hoje.strftime("%m-%d-%Y")) or []
     print(f"  Entidades supervisionadas: {len(rows)}")
-    return rows
+    # sem checagem relativa, uma resposta parcial (ex.: 13% a menos, ainda acima do piso
+    # absoluto) publicaria centenas de "Deixou de ser autorizada" falsos no Teams
+    return checa("entidades", rows, "Cadastro de entidades (BcBase)")
 
 
 def coleta_cooperativas(hoje):
@@ -878,6 +928,15 @@ def coleta_segmentacao_oficial():
         if m:
             db = m.group(1).replace("&nbsp;", " ").replace("​", "").strip()
     linhas = checa("seg_oficial", linhas, "Segmentação oficial (site BCB)")
+    # um segmento inteiro pode sumir sem mexer no volume (S1+S2 são 16 de ~1.260 nomes) —
+    # e são justamente os maiores bancos que perderiam o "Segmento individual"
+    presentes = {l["Segmento"] for l in linhas}
+    vazios = [s for s in ("S1", "S2", "S3", "S4", "S5") if s not in presentes]
+    if vazios:
+        aviso(f"Segmentação oficial (site BCB): segmento(s) {', '.join(vazios)} vazio(s) — a "
+              f"página do BCB pode ter mudado; a coluna 'Segmento individual' fica incompleta e "
+              f"as comparações desta fonte ficam suspensas.")
+        SAUDE["seg_oficial"] = False
     print(f"  Segmentação oficial (site BCB): {len(linhas)} nomes (data-base {db})")
     return linhas, db
 
@@ -1128,8 +1187,10 @@ def _rotulo_pix(pix, hoje):
 
 
 def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
-                      valores, pix_map, chaves, of_cnpjs, cresc, hoje_ref=None):
+                      valores, pix_map, chaves, of_cnpjs, cresc, hoje_ref=None,
+                      coops_info=None):
     hoje_ref = hoje_ref or dt.date.today()
+    coops_info = coops_info or {}
     linhas = []
     for a in ativas:
         e, cnpj8 = a["raw"], a["cnpj8"]
@@ -1140,6 +1201,7 @@ def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
         cr = cresc.get(cnpj8, {})
         pix = pix_map.get(cnpj8)
         tipo = e.get("descricaoTipoEntidadeSupervisionada") or ""
+        coop = coops_info.get(cnpj8, {})
         linhas.append({
             "CNPJ": fmt_cnpj14(e.get("codigoCNPJ14")),
             "CNPJ raiz": cnpj8,
@@ -1147,11 +1209,13 @@ def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
             "Nome fantasia": e.get("nomeFantasia") or "",
             "Sigla": e.get("siglaDaPessoaJuridica") or "",
             "Tipo de entidade (BCB)": tipo,
+            "Classe da cooperativa": coop.get("classe", ""),
+            "Categoria da cooperativa": coop.get("categoria", ""),
             "Situação": e.get("descricaoTipoSituacaoPessoaJuridica") or "",
             "Segmento individual (lista oficial)": mapa_oficial.get(cnpj8, ""),
             "Segmento do conglomerado (IF.data)": sr,
             "Tipo consolidado (Tcb)": tcb,
-            "Fit Matera (heurística)": fit_matera(tipo),
+            "Fit Matera (heurística)": fit_matera(tipo, coop.get("classe")),
             "Ativo total (R$ mi)": milhoes(val.get("Ativo Total")),
             "Ativo YoY (%)": cr.get("ativo_yoy", ""),
             "Ativo há 1 ano (R$ mi)": cr.get("ativo_base_mi", ""),
@@ -1177,10 +1241,56 @@ def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
     return linhas
 
 
+_TOKENS_PJ = {
+    "LTDA", "SA", "INSTITUICAO", "SOCIEDADE", "BANCO", "COOPERATIVA", "CORRETORA",
+    "DISTRIBUIDORA", "ADMINISTRADORA", "PAGAMENTO", "PAGAMENTOS", "CREDITO", "FINANCEIRA",
+    "FINANCIAMENTO", "INVESTIMENTO", "INVESTIMENTOS", "CAPITAL", "TECNOLOGIA", "SERVICOS",
+    "PARTICIPACOES", "HOLDING", "GESTAO", "FINANCE", "PAY", "BANK", "DIGITAL", "EIRELI",
+    "EPP", "CONSORCIO", "CONSORCIOS", "ATIVOS", "VIRTUAIS", "ASSET", "GROUP", "BRASIL",
+    "SOLUCOES", "TRUST", "CAMBIO", "VALORES", "TITULOS", "MOBILIARIOS", "FUNDO", "GRUPO",
+    "EXCHANGE", "CRIPTO", "CRYPTO", "TECH", "FINTECH", "EMPRESA", "COMERCIO", "ASSOCIACAO",
+}
+PF_OMITIDO = "Pessoa física (nome omitido)"
+
+
+def _eh_pessoa_fisica(p):
+    return bool(str(p.get("CPFInteressado") or "").strip())
+
+
+def _nome_interessado(p):
+    """Pedido feito por pessoa física: o nome não sai do radar (regra de dados pessoais
+    da Matera), mesmo sendo publicado pelo BCB."""
+    return PF_OMITIDO if _eh_pessoa_fisica(p) else (p.get("NomeInteressado") or "")
+
+
+def _parece_pessoa_fisica(nome):
+    tokens = re.findall(r"[A-Z0-9]+", unicodedata.normalize("NFKD", (nome or "").upper())
+                        .encode("ascii", "ignore").decode())
+    return (2 <= len(tokens) <= 6 and not any(t in _TOKENS_PJ or t.isdigit() for t in tokens))
+
+
+def _nome_pedido(p):
+    """Nome de um pedido gravado no estado. Estados anteriores a 30/11/2026 não marcavam
+    pessoa física; nesses, um nome sem nenhum termo de empresa é tratado como pessoa."""
+    if p.get("pf"):
+        return PF_OMITIDO
+    nome = p.get("nome") or ""
+    if "cnpj8" not in p and _parece_pessoa_fisica(nome):
+        return PF_OMITIDO
+    return nome
+
+
+def _chave_razao(nome):
+    """Razão social para comparação: o BCB padroniza "CORRETORA" -> "SOCIEDADE CORRETORA"
+    e "CREDITO, FINANCIAMENTO" -> "SOCIEDADE DE CREDITO, FINANCIAMENTO", e isso não é
+    troca de razão social (13 eventos falsos assim em 13 execuções)."""
+    return " ".join(t for t in _normaliza_nome(nome).split() if t != "SOCIEDADE")
+
+
 def monta_processos(processos):
     return [{
         "Nº do processo (PE)": p.get("NumeroPE"),
-        "Interessado": p.get("NomeInteressado") or "",
+        "Interessado": _nome_interessado(p),
         "CNPJ raiz": cnpj8_de(p.get("CNPJInteressado")),
         "Segmento pretendido": p.get("SegmentoPretendido") or "",
         "Fit Matera (heurística)": fit_matera(p.get("SegmentoPretendido")),
@@ -1486,6 +1596,8 @@ def estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod, processos,
         "autorizadas": {
             (a["cnpj8"] or f"id:{a['raw'].get('codigoIdentificadorBacen', a['nome'])}"): {
                 "nome": a["nome"],
+                "id_bcb": a["raw"].get("codigoIdentificadorBacen") or "",
+                "inicio": (por_cnpj8.get(a["cnpj8"]) or {}).get("DataInicioAtividade"),
                 "tipo": a["raw"].get("descricaoTipoEntidadeSupervisionada") or "",
                 "situacao": a["raw"].get("descricaoTipoSituacaoPessoaJuridica") or "",
                 "uf": a["raw"].get("nomeDaUnidadeFederativa") or "",
@@ -1493,7 +1605,9 @@ def estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod, processos,
                 "seg_ifdata": seg_prudencial(por_cnpj8.get(a["cnpj8"]), por_cod)[0],
             } for a in ativas},
         "processos": {str(p.get("NumeroPE")): {
-            "nome": p.get("NomeInteressado") or "",
+            "nome": _nome_interessado(p),
+            "pf": _eh_pessoa_fisica(p),
+            "cnpj8": cnpj8_de(p.get("CNPJInteressado")),
             "segmento": p.get("SegmentoPretendido") or "",
             "protocolo": p.get("DataProtocolo") or "",
         } for p in processos},
@@ -1502,6 +1616,14 @@ def estado_atual(hoje, ativas, mapa_oficial, por_cnpj8, por_cod, processos,
         "openfinance": sorted({c for r in of_rows
                                if (c := cnpj8_de(r.get("RegistrationId"),
                                                  r.get("RegistrationNumber")))}),
+        # quem SAI do Pix ou do Open Finance quase sempre saiu também do cadastro; sem os
+        # nomes guardados, o resumo publicava só o número do CNPJ (24 de 29 em 30/11)
+        "nomes_participantes": {
+            **{c: r.get("OrganisationName") or "" for r in of_rows
+               if (c := cnpj8_de(r.get("RegistrationId"), r.get("RegistrationNumber")))},
+            **{c: r.get("nomeParticipante") or "" for r in pix_rows
+               if (c := cnpj8_de(r.get("participante"), r.get("cnpj")))},
+        },
     }
 
 
@@ -1521,7 +1643,7 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
     """Devolve (linhas da aba, processos encerrados desde a execução anterior)."""
     if anterior is None:
         return [{"Categoria": "Primeira execução",
-                 "Item": "Sem base de comparação",
+                 "Item": "Sem base de comparação", "CNPJ raiz": "",
                  "Detalhe": "A partir da próxima execução, esta aba mostra o que mudou: "
                             "novas autorizadas, cancelamentos, mudanças de segmento, novos "
                             "pedidos em análise, entradas/saídas do Pix e do Open Finance."}], []
@@ -1540,6 +1662,7 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
         return bool(fontes_ant.get(fonte, True))
 
     for fonte, rotulo in (("pix", "participantes do Pix"), ("openfinance", "Open Finance"),
+                          ("ativas", "cadastro de autorizadas"),
                           ("processos", "processos de autorização"),
                           ("seg_oficial", "segmentação oficial"), ("ifdata", "IF.data")):
         if fontes_ok.get(fonte) and not comparavel(fonte):
@@ -1549,7 +1672,10 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
                 "Detalhe": "Para não publicar novidade falsa, esta seção não foi comparada. "
                            "Volta ao normal na próxima execução."})
 
-    if anterior.get("db_seg_oficial") != estado["db_seg_oficial"]:
+    # data-base comparada como DATA: uma falha de leitura (o texto vira "ver página do
+    # BCB") não pode virar a manchete "lista oficial atualizada" no resumo do Teams
+    d0, d1 = _data_de(anterior.get("db_seg_oficial")), _data_de(estado["db_seg_oficial"])
+    if d0 and d1 and d1 > d0:
         linhas.append({"Categoria": "Lista oficial de segmentação ATUALIZADA",
                        "Item": f"data-base mudou: {anterior.get('db_seg_oficial')} → "
                                f"{estado['db_seg_oficial']}",
@@ -1557,59 +1683,139 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
     for m in AVISOS:
         linhas.append({"Categoria": "Fonte com problema", "Item": m, "Detalhe": ""})
 
-    atu, ant = estado["autorizadas"], anterior.get("autorizadas", {})
-    situacao_hoje = {cnpj8_de(e.get("codigoCNPJ8"), e.get("codigoCNPJ14")):
-                     e.get("descricaoTipoSituacaoPessoaJuridica") or "?" for e in entidades}
-    for c in sorted(set(atu) - set(ant)):
-        linhas.append({"Categoria": "Nova autorizada", "Item": atu[c]["nome"],
-                       "Detalhe": f"{atu[c]['tipo']} (CNPJ raiz {c})"})
-    for c in sorted(set(ant) - set(atu)):
-        linhas.append({"Categoria": "Deixou de ser autorizada", "Item": ant[c]["nome"],
-                       "Detalhe": f"situação atual: {situacao_hoje.get(c, 'não consta mais no cadastro')}"})
-    # --- mudanças na MESMA instituição: os eventos mais acionáveis para prospecção,
-    # porque indicam movimento estratégico (upgrade de licença, início de operação)
-    for c in sorted(set(atu) & set(ant)):
-        de_tipo, para_tipo = ant[c].get("tipo", ""), atu[c].get("tipo", "")
-        if de_tipo and para_tipo and de_tipo != para_tipo:
-            fit = fit_matera(para_tipo)
-            linhas.append({
-                "Categoria": "Mudou de tipo de licença",
-                "Item": atu[c]["nome"],
-                "Detalhe": f"{de_tipo} → {para_tipo}"
-                           + (f" | fit Matera agora: {fit}" if fit else "")})
-        de_sit, para_sit = ant[c].get("situacao", ""), atu[c].get("situacao", "")
-        if de_sit and para_sit and de_sit != para_sit:
-            if para_sit == "Autorizada em Atividade":
-                linhas.append({
-                    "Categoria": "Começou a operar",
-                    "Item": atu[c]["nome"],
-                    "Detalhe": f"saiu de '{de_sit}' — autorizada e agora em atividade"
-                               + (f" | {atu[c].get('tipo', '')}" if atu[c].get("tipo") else "")})
+    def ev(categoria, item, detalhe="", cnpj=""):
+        linhas.append({"Categoria": categoria, "Item": item,
+                       "CNPJ raiz": cnpj if cnpj and not str(cnpj).startswith("id:") else "",
+                       "Detalhe": detalhe})
+
+    atu = estado["autorizadas"]
+    ant = dict(anterior.get("autorizadas", {}))
+
+    # Reconciliação de identidade. Instituição recém-autorizada entra no cadastro sem CNPJ e
+    # fica gravada como "id:<código BCB>"; quando o BCB preenche o CNPJ, a chave muda e o
+    # diff publicava "Nova autorizada" E "Deixou de ser autorizada" para a MESMA instituição
+    # (Onstar, Lifetime e Trindade nas 13 execuções reais).
+    def _id_bcb(chave, reg):
+        return (reg or {}).get("id_bcb") or (chave[3:] if chave.startswith("id:") else "")
+    atu_por_id = {}
+    for k, v in atu.items():
+        i = _id_bcb(k, v)
+        if i:
+            atu_por_id[i] = k
+    for k in [k for k in ant if k not in atu]:
+        destino = atu_por_id.get(_id_bcb(k, ant[k]))
+        if destino and destino not in ant:
+            ant[destino] = ant.pop(k)
+
+    nomes_extra = {**(anterior.get("nomes_participantes") or {}),
+                   **(estado.get("nomes_participantes") or {})}
+
+    def nome_de(c):
+        reg = atu.get(c) or ant.get(c)
+        return (reg or {}).get("nome") or nomes_extra.get(c) or f"CNPJ raiz {c}"
+
+    pix_atu, pix_ant = set(estado["pix"]), set(anterior.get("pix", []))
+    of_atu = set(estado["openfinance"])
+    of_ant = set(anterior.get("openfinance", of_atu))
+    saiu_pix = (pix_ant - pix_atu) if comparavel("pix") else set()
+    saiu_of = (of_ant - of_atu) if comparavel("openfinance") else set()
+    compara_aut = comparavel("ativas") and comparavel("entidades")
+    sairam_aut = (set(ant) - set(atu)) if compara_aut else set()
+
+    # Desfecho dos pedidos que saíram da fila, ligado ao cadastro. A consulta de situação
+    # por PE devolvia "Encerrado" para TUDO (49 de 49), inclusive aprovações: o leitor
+    # entendia "pedido negado" justamente no melhor momento de abordar a conta.
+    proc_atu, proc_ant = estado["processos"], anterior.get("processos", {})
+    desfechos, pedido_aprovado = {}, {}
+    if comparavel("processos"):
+        por_nome = {}
+        for k, v in atu.items():
+            por_nome.setdefault(_normaliza_nome(v.get("nome", "")), []).append(k)
+        for pe in sorted(set(proc_ant) - set(proc_atu)):
+            p = proc_ant[pe]
+            alvo = p.get("cnpj8") if p.get("cnpj8") in atu else None
+            if not alvo and not p.get("pf"):
+                cand = por_nome.get(_normaliza_nome(p.get("nome", "")), [])
+                alvo = cand[0] if len(cand) == 1 else None
+            if not compara_aut:
+                desfechos[pe] = ("nao_verificado", None)
+            elif alvo and alvo not in ant:
+                desfechos[pe] = ("aprovado", alvo)
+                pedido_aprovado[alvo] = pe
+            elif alvo:
+                desfechos[pe] = ("ja_autorizada", alvo)
             else:
-                linhas.append({"Categoria": "Mudou de situação", "Item": atu[c]["nome"],
-                               "Detalhe": f"{de_sit} → {para_sit}"})
-        de_nome, para_nome = ant[c].get("nome", ""), atu[c].get("nome", "")
-        # A razão social brasileira carrega o tipo de licença ("... SOCIEDADE DE CRÉDITO
-        # DIRETO S.A."), então todo upgrade de licença mudaria o nome também: publicar os
-        # dois seria o mesmo fato contado duas vezes no resumo que vai para o Teams.
-        # E comparar por nome normalizado evita anunciar padronização de grafia do BCB
-        # ("AVS CORRETORA" -> "AVS SOCIEDADE CORRETORA") como troca de razão social.
-        mudou_licenca = bool(de_tipo and para_tipo and de_tipo != para_tipo)
-        if (de_nome and para_nome and not mudou_licenca
-                and _normaliza_nome(de_nome) != _normaliza_nome(para_nome)):
-            linhas.append({"Categoria": "Mudou de razão social", "Item": para_nome,
-                           "Detalhe": f"antes: {de_nome}"})
+                desfechos[pe] = ("sem_autorizacao", None)
+
+    if compara_aut:
+        situacao_hoje = {cnpj8_de(e.get("codigoCNPJ8"), e.get("codigoCNPJ14")):
+                         e.get("descricaoTipoSituacaoPessoaJuridica") or "?" for e in entidades}
+        for c in sorted(set(atu) - set(ant)):
+            v = atu[c]
+            pe = pedido_aprovado.get(c)
+            inicio = v.get("inicio")
+            # Entidade que já atuava havia mais de 12 meses (IF.data) e "entrou" no cadastro
+            # de autorizadas é correção do cadastro, não licença nova — caso das confederações
+            # Sicoob e Sicredi em 30/11/2026. IP fica de fora da regra: IP abaixo do teto já
+            # reporta ao IF.data antes de ser autorizada, e a autorização dela É novidade.
+            ja_atuava = False
+            if (not pe and isinstance(inicio, int) and inicio > 190000
+                    and "Pagamento" not in v.get("tipo", "")):
+                meses = (hoje.year * 12 + hoje.month) - ((inicio // 100) * 12 + inicio % 100)
+                ja_atuava = meses > 12
+            if ja_atuava:
+                ev("Entrou no cadastro de autorizadas (já atuava)", v["nome"],
+                   f"{v.get('tipo', '')} — atividade desde {inicio % 100:02d}/{inicio // 100} "
+                   f"segundo o IF.data; não é licença nova", c)
+            else:
+                ev("Nova autorizada", v["nome"],
+                   v.get("tipo", "") + (f" — pedido PE {pe} aprovado (estava na fila de "
+                                        f"autorização)" if pe else ""), c)
+        for c in sorted(sairam_aut):
+            v = ant[c]
+            sit = situacao_hoje.get(c, "não consta mais no cadastro")
+            ecos = (["também saiu do Pix"] if c in saiu_pix else []) + \
+                   (["também saiu do Open Finance"] if c in saiu_of else [])
+            det = f"situação atual: {sit}" + (f"; {'; '.join(ecos)}" if ecos else "")
+            if sit == "Falta de integridade referencial na fonte":
+                ev("A confirmar: cadastro do BCB inconsistente", v["nome"],
+                   det + " — costuma ser falha temporária da fonte, não saída do mercado", c)
+            else:
+                ev("Deixou de ser autorizada", v["nome"], det, c)
+
+        # mudanças na MESMA instituição: os eventos mais acionáveis para prospecção,
+        # porque indicam movimento estratégico (upgrade de licença, início de operação)
+        for c in sorted(set(atu) & set(ant)):
+            de_tipo, para_tipo = ant[c].get("tipo", ""), atu[c].get("tipo", "")
+            mudou_licenca = bool(de_tipo and para_tipo and de_tipo != para_tipo)
+            if mudou_licenca:
+                fit = fit_matera(para_tipo)
+                ev("Mudou de tipo de licença", atu[c]["nome"],
+                   f"{de_tipo} → {para_tipo}" + (f" | fit Matera agora: {fit}" if fit else ""), c)
+            de_sit, para_sit = ant[c].get("situacao", ""), atu[c].get("situacao", "")
+            if de_sit and para_sit and de_sit != para_sit:
+                if para_sit == "Autorizada em Atividade":
+                    ev("Começou a operar", atu[c]["nome"],
+                       f"saiu de '{de_sit}' — autorizada e agora em atividade"
+                       + (f" | {atu[c].get('tipo', '')}" if atu[c].get("tipo") else ""), c)
+                else:
+                    ev("Mudou de situação", atu[c]["nome"], f"{de_sit} → {para_sit}", c)
+            # A razão social carrega o tipo de licença, então um upgrade de licença muda o
+            # nome também (um fato, uma linha). E a padronização de grafia do BCB não é
+            # troca de razão social (ver _chave_razao).
+            de_nome, para_nome = ant[c].get("nome", ""), atu[c].get("nome", "")
+            if (de_nome and para_nome and not mudou_licenca
+                    and _chave_razao(de_nome) != _chave_razao(para_nome)):
+                ev("Mudou de razão social", para_nome, f"antes: {de_nome}", c)
 
     if comparavel("seg_oficial"):
         for c in sorted(set(atu) & set(ant)):
             de, para = ant[c].get("seg_oficial", ""), atu[c]["seg_oficial"]
             if de and para and de != para:
-                linhas.append({"Categoria": "Mudança de segmento (lista oficial)",
-                               "Item": atu[c]["nome"], "Detalhe": f"{de} → {para}"})
+                ev("Mudança de segmento (lista oficial)", atu[c]["nome"], f"{de} → {para}", c)
     if comparavel("ifdata"):
         # migração de segmento só existe quando o TRIMESTRE virou. Dentro do mesmo
-        # trimestre, o que muda é o BCB revisando o próprio cadastro — chamar isso de
-        # migração publica um fato que não aconteceu (já ocorreu 4x nas execuções reais).
+        # trimestre, o que muda é o BCB revisando o próprio cadastro.
         mesmo_tri = (anterior.get("db_ifdata") or "") == (estado.get("db_ifdata") or "")
         categoria = ("Correção cadastral do BCB (mesmo trimestre)" if mesmo_tri
                      else "Mudança de segmento (IF.data)")
@@ -1621,47 +1827,56 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
                     detalhe += (f" — o BCB revisou o dado do trimestre "
                                 f"{estado['db_ifdata'][:4]}-{estado['db_ifdata'][4:]}, "
                                 f"não é migração de porte")
-                linhas.append({"Categoria": categoria, "Item": atu[c]["nome"],
-                               "Detalhe": detalhe})
+                ev(categoria, atu[c]["nome"], detalhe, c)
 
     if comparavel("processos"):
-        proc_atu, proc_ant = estado["processos"], anterior.get("processos", {})
         for pe in sorted(set(proc_atu) - set(proc_ant)):
-            linhas.append({"Categoria": "Novo pedido em análise", "Item": proc_atu[pe]["nome"],
-                           "Detalhe": f"{proc_atu[pe]['segmento']} (PE {pe})"})
-        for i, pe in enumerate(sorted(set(proc_ant) - set(proc_atu))):
-            fim = situacao_processo(pe) if i < 40 else ""
-            linhas.append({"Categoria": "Pedido saiu da análise", "Item": proc_ant[pe]["nome"],
-                           "Detalhe": f"situação: {fim or 'consultar PE ' + pe} "
-                                      f"({proc_ant[pe]['segmento']})"})
-            encerrados_novos.append({"pe": pe, "nome": proc_ant[pe]["nome"],
-                                     "segmento": proc_ant[pe]["segmento"],
-                                     "protocolo": proc_ant[pe].get("protocolo", ""),
-                                     "saida": hoje.isoformat(), "situacao": fim})
+            p = proc_atu[pe]
+            ev("Novo pedido em análise", _nome_pedido(p),
+               f"{p.get('segmento', '')} (PE {pe})", p.get("cnpj8", ""))
+        rotulos_desfecho = {
+            "aprovado": "Aprovado: virou instituição autorizada",
+            "ja_autorizada": "Instituição já autorizada; desfecho do pedido não informado",
+            "sem_autorizacao": "Saiu sem autorização correspondente no cadastro",
+            "nao_verificado": "Não verificado (cadastro indisponível nesta execução)",
+        }
+        for pe, (tipo, alvo) in sorted(desfechos.items()):
+            p = proc_ant[pe]
+            if tipo == "ja_autorizada":
+                ev("Pedido de instituição já autorizada saiu da análise", _nome_pedido(p),
+                   f"{p.get('segmento', '')} (PE {pe}) — consta como "
+                   f"{atu[alvo].get('tipo', '')} autorizada; o BCB não informa o desfecho", alvo)
+            elif tipo == "sem_autorizacao":
+                ev("Pedido saiu da análise sem autorização correspondente", _nome_pedido(p),
+                   f"{p.get('segmento', '')} (PE {pe}) — nenhuma autorizada nova com este CNPJ "
+                   f"ou nome; o BCB não informa o motivo", p.get("cnpj8", ""))
+            elif tipo == "nao_verificado":
+                ev("Pedido saiu da análise (desfecho não verificado)", _nome_pedido(p),
+                   f"{p.get('segmento', '')} (PE {pe})", p.get("cnpj8", ""))
+            # "aprovado" já saiu junto com a "Nova autorizada": um fato, uma linha
+            encerrados_novos.append({"pe": pe, "nome": _nome_pedido(p),
+                                     "segmento": p.get("segmento", ""),
+                                     "protocolo": p.get("protocolo", ""),
+                                     "saida": hoje.isoformat(), "desfecho": tipo,
+                                     "situacao": rotulos_desfecho[tipo]})
 
-    nomes = {c: atu.get(c, {}).get("nome", c) for c in set(atu) | set(ant)}
     if comparavel("pix"):
-        pix_atu, pix_ant = set(estado["pix"]), set(anterior.get("pix", []))
         for c in sorted(pix_atu - pix_ant):
-            linhas.append({"Categoria": "Novo participante do Pix",
-                           "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
-        for c in sorted(pix_ant - pix_atu):
-            linhas.append({"Categoria": "Saiu do Pix",
-                           "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
+            ev("Novo participante do Pix", nome_de(c), "", c)
+        for c in sorted(saiu_pix - sairam_aut):      # o eco do cancelamento já foi anotado
+            ev("Saiu do Pix", nome_de(c), "", c)
     if comparavel("openfinance"):
-        of_atu = set(estado["openfinance"])
-        of_ant = set(anterior.get("openfinance", of_atu))
         for c in sorted(of_atu - of_ant):
-            linhas.append({"Categoria": "Entrou no Open Finance",
-                           "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
-        for c in sorted(of_ant - of_atu):
-            linhas.append({"Categoria": "Saiu do Open Finance",
-                           "Item": nomes.get(c, c), "Detalhe": f"CNPJ raiz {c}"})
+            ev("Entrou no Open Finance", nome_de(c), "", c)
+        for c in sorted(saiu_of - sairam_aut):
+            ev("Saiu do Open Finance", nome_de(c), "", c)
 
+    for l in linhas:
+        l.setdefault("CNPJ raiz", "")
     if not linhas:
-        linhas.append({"Categoria": "Sem novidades", "Item": ref, "Detalhe": ""})
+        linhas.append({"Categoria": "Sem novidades", "Item": ref, "CNPJ raiz": "", "Detalhe": ""})
     else:
-        linhas.insert(0, {"Categoria": "Referência", "Item": ref,
+        linhas.insert(0, {"Categoria": "Referência", "Item": ref, "CNPJ raiz": "",
                           "Detalhe": f"{len(linhas)} mudanças detectadas"})
     return linhas, encerrados_novos
 
@@ -1893,7 +2108,23 @@ DICIONARIO = (
        ("Conglomerados", "aba própria",
         "Grupos prudenciais com 2+ instituições ativas; ativo somado = soma dos ativos individuais dos membros"),
        ("Fila de autorização", "aba própria",
-        "Idade da fila = dias desde o protocolo; tempo até desfecho acumula conforme o radar roda (historico/processos-encerrados.json)")]
+        "Idade da fila = dias desde o protocolo; tempo até desfecho acumula conforme o radar roda (historico/processos-encerrados.json)"),
+       ("Classe da cooperativa", "Singular / Central / Confederação",
+        "Do cadastro de cooperativas do BcBase. Centrais e confederações decidem a plataforma "
+        "das singulares do sistema e recebem 'Avaliar caso a caso' no fit"),
+       ("Novidades", "Nova autorizada",
+        "Licença nova. '— pedido PE N aprovado' indica que o pedido estava na fila de autorização"),
+       ("Novidades", "Entrou no cadastro de autorizadas (já atuava)",
+        "A entidade passou a constar como autorizada, mas já atuava havia mais de 12 meses "
+        "segundo o IF.data: correção do cadastro do BCB, não licença nova"),
+       ("Novidades", "A confirmar: cadastro do BCB inconsistente",
+        "Saiu do cadastro com a situação 'Falta de integridade referencial na fonte' — costuma "
+        "ser falha temporária do BCB, não saída do mercado"),
+       ("Novidades", "Pedido saiu da análise sem autorização correspondente",
+        "Nenhuma autorizada nova com o mesmo CNPJ ou nome. O BCB não informa o motivo "
+        "(arquivamento, desistência, indeferimento ou aprovação sob outro nome)"),
+       ("Em autorização", "Pessoa física (nome omitido)",
+        "Pedido feito por pessoa física: o nome não é reproduzido (regra de dados pessoais da Matera)")]
 )
 
 
@@ -2126,7 +2357,15 @@ def main():
         migracoes = f_migracoes.result()
         cresc = f_cresc.result()
 
-    ativas = entidades_ativas(entidades)
+    ativas = checa("ativas", entidades_ativas(entidades),
+                   "Autorizadas (após o filtro de situação)")
+    coops_info = {}
+    for c in coops:
+        if c.get("descricaoTipoSituacaoPessoaJuridica") in SITUACOES_AUTORIZADAS:
+            raiz = cnpj8_de(c.get("codigoCNPJ8"), c.get("codigoCNPJ14"))
+            if raiz:
+                coops_info[raiz] = {"classe": c.get("descricaoClasseCooperativa") or "",
+                                    "categoria": c.get("descricaoCategoriaCooperativa") or ""}
     por_cnpj8, por_cod = indice_ifdata(ifdata)
     mapa_oficial, nao_cruzados = cruza_segmentacao(seg_oficial, ativas, por_cod)
     pix_map = {cnpj8_de(r.get("participante"), r.get("cnpj")): r for r in pix_rows}
@@ -2135,7 +2374,8 @@ def main():
     cnpjs_ativas = {a["cnpj8"] for a in ativas}
 
     autorizadas = monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
-                                    valores, pix_map, chaves, of_cnpjs, cresc, hoje)
+                                    valores, pix_map, chaves, of_cnpjs, cresc, hoje,
+                                    coops_info)
     proc = monta_processos(processos)
     pix_linhas = monta_pix(pix_rows, cnpjs_ativas, chaves)
     of_linhas = monta_openfinance(of_rows, cnpjs_ativas)
@@ -2143,9 +2383,13 @@ def main():
     coop_linhas = monta_cooperativas(coops, por_cnpj8, por_cod)
 
     # SAUDE é preenchido por checa() e cobre mínimo absoluto E queda relativa ao histórico
+    if FALHAS_REDE and any(v is False for v in SAUDE.values()):
+        aviso("Diagnóstico de rede desta execução: "
+              + "; ".join(f"{h}: {c}" for h, c in sorted(FALHAS_REDE.items()))
+              + ". Rode de novo mais tarde; se persistir, mostre esta linha a quem mantém o radar.")
     fontes_ok = {f: SAUDE.get(f, True) for f in
                  ("seg_oficial", "ifdata", "processos", "pix", "openfinance", "chaves",
-                  "contatos", "valores", "entidades")}
+                  "contatos", "valores", "entidades", "ativas")}
     volumes = dict(VOLUMES_ANTERIORES)
     for fonte, n in (("seg_oficial", len(seg_oficial)), ("ifdata", n_ifdata_bruto),
                      ("processos", len(processos)), ("pix", len(pix_rows)),

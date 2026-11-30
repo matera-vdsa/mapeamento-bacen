@@ -213,9 +213,18 @@ def main():
     teste("B8 nenhuma instituição ao mesmo tempo autorizada e em regime especial",
           not inter, str(list(inter)[:5]))
 
-    err = [a["Nome"] for a in coops_aut
-           if a["Fit Matera (heurística)"] != "Core (coop) / Crédito / Pagamentos"]
-    teste("B9 fit Matera aplicado certo às cooperativas", not err, str(err[:5]))
+    # singulares recebem o fit de cooperativa; centrais e confederações decidem a
+    # plataforma das singulares do sistema e não podem sair como alvo de Core
+    err = [(a["Nome"], a.get("Classe da cooperativa")) for a in coops_aut
+           if not a.get("Classe da cooperativa")
+           or (a["Classe da cooperativa"] == "Singular"
+               and a["Fit Matera (heurística)"] != "Core (coop) / Crédito / Pagamentos")
+           or (a["Classe da cooperativa"] in ("Central", "Confederação")
+               and not str(a["Fit Matera (heurística)"]).startswith("Avaliar caso a caso"))]
+    bancos_sistema = [a["Nome"] for a in aut if a["Tipo de entidade (BCB)"] == "Banco Múltiplo Cooperativo"
+                      and "Core" in str(a["Fit Matera (heurística)"])]
+    teste("B9 fit respeita a classe da cooperativa e não aponta Core para entidades de sistema",
+          not err and not bancos_sistema, f"cooperativas: {err[:4]} | bancos de sistema: {bancos_sistema}")
 
     # ================= C. REVERIFICAÇÃO CONTRA AS APIs (AO VIVO) =================
     print("--- C. Reverificação contra as fontes ao vivo (aguarde ~1 min)")
@@ -569,6 +578,49 @@ def main():
            and (a["Segmento do conglomerado (IF.data)"] or None) != (coop_seg[str(a["CNPJ raiz"]).zfill(8)] or None)]
     teste("E8 segmento das cooperativas idêntico nas abas Cooperativas e Autorizadas",
           not err, str(err[:3]))
+
+    # E9 — a mesma instituição não pode ser publicada como "Nova autorizada" e "Deixou de
+    # ser autorizada" na mesma execução (acontecia quando o BCB preenchia o CNPJ de um
+    # registro antes identificado por código interno: Onstar, Lifetime, Trindade)
+    nov_e = le_aba(wb, "Novidades")
+    from atualizar_mapeamento_bacen import _normaliza_nome as _nn
+    novas_n = {_nn(str(n["Item"])) for n in nov_e if n["Categoria"] == "Nova autorizada"}
+    sairam_n = {_nn(str(n["Item"])) for n in nov_e if n["Categoria"] == "Deixou de ser autorizada"}
+    teste("E9 nenhuma instituição publicada ao mesmo tempo como nova e como saída",
+          not (novas_n & sairam_n), str(sorted(novas_n & sairam_n)[:3]))
+
+    # E10 — evento por instituição não sai só como número de CNPJ quando o nome é conhecido
+    # (24 de 29 "Saiu do Pix" em 30/11 eram só o número)
+    import re as _re10
+    conhecidos = {}
+    for p_est in sorted((PASTA / "historico").glob("estado-*.json")):
+        e_j = json.loads(p_est.read_text(encoding="utf-8"))
+        for k, v in e_j.get("autorizadas", {}).items():
+            conhecidos[k] = v.get("nome")
+        conhecidos.update({k: v for k, v in (e_j.get("nomes_participantes") or {}).items() if v})
+    so_numero = [n["Item"] for n in nov_e
+                 if (m10 := _re10.fullmatch(r"(?:CNPJ raiz )?(\d{8})", str(n["Item"]).strip()))
+                 and conhecidos.get(m10.group(1))]
+    teste("E10 nenhum evento publicado só com o número quando o nome é conhecido",
+          not so_numero, f"{len(so_numero)}: {so_numero[:4]}")
+
+    # E11 — pedido de autorização feito por pessoa física não expõe o nome (regra de dados
+    # pessoais da Matera), mesmo sendo publicado pelo BCB
+    procs_vivos = fetch(f"{OLINDA}/Processos_Autorizacao/versao/v1/odata/"
+                        f"ProcessosAutorizacaoFuncionamentoEmAberto(dataBase=@dataBase)",
+                        {"@dataBase": f"'{hoje.strftime('%Y-%m')}'", "$format": "json",
+                         "$top": 10000})["value"]
+    pe_pf = {str(p["NumeroPE"]) for p in procs_vivos if str(p.get("CPFInteressado") or "").strip()}
+    nomes_pf = {str(p.get("NomeInteressado") or "") for p in procs_vivos
+                if str(p.get("CPFInteressado") or "").strip()}
+    expostos = [str(p["Nº do processo (PE)"]) for p in proc
+                if str(p["Nº do processo (PE)"]) in pe_pf
+                and p["Interessado"] != "Pessoa física (nome omitido)"]
+    corpo_txt = (sorted((PASTA / "relatorios").glob("novidades-*.txt"))[-1]
+                 .read_text(encoding="utf-8"))
+    vazou_txt = [n for n in nomes_pf if n and n in corpo_txt]
+    teste(f"E11 nenhum nome de pessoa física nas saídas ({len(pe_pf)} pedido(s) de PF hoje)",
+          not expostos and not vazou_txt, f"planilha: {expostos} | resumo: {len(vazou_txt)} nome(s)")
 
     # ================= F. ABAS SEM COBERTURA + PISO DE PREENCHIMENTO =================
     print("--- F. Abas antes descobertas e piso de preenchimento")
