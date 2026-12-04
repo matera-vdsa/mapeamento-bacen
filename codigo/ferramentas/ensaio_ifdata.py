@@ -24,24 +24,12 @@ import gzip
 import json
 import shutil
 import sys
-import tempfile
+
 from pathlib import Path
 
 AQUI = Path(__file__).resolve().parent
 BASE = AQUI.parent.parent                      # pasta da ferramenta (acima de codigo/)
 SUBPASTA_COPIA = Path("historico") / "copia-ifdata"
-RELATORIOS_INDICADORES = ("10", "14", "5")     # ifdata_indicadores.py (TipoInstituicao=1)
-
-
-def _anomes_menos(anomes, meses):
-    a, m = int(anomes[:4]), int(anomes[4:])
-    total = a * 12 + (m - 1) - meses
-    return f"{total // 12}{total % 12 + 1:02d}"
-
-
-def _grava(pasta, nome, linhas):
-    with gzip.open(pasta / f"{nome}.json.gz", "wt", encoding="utf-8") as f:
-        json.dump({"value": linhas}, f, ensure_ascii=False)
 
 
 def _le(pasta, nome):
@@ -55,51 +43,19 @@ def _le(pasta, nome):
 # ---------------------------------------------------------------------------- congelar
 def congelar():
     """Baixa, da API no ar, tudo o que o gerador lê do IF.data para a data-base atual e para
-    a base do YoY. Só substitui a cópia anterior se TODOS os arquivos vierem completos."""
+    a base do YoY (o gerador também faz isso sozinho quando chega trimestre novo). Só
+    substitui a cópia anterior se TODOS os arquivos vierem completos."""
     sys.path.insert(0, str(BASE / "codigo"))
     import atualizar_mapeamento_bacen as g       # reusa fetch_json (truststore, retentativas)
-
+    import copia_ifdata
     volumes = json.loads((BASE / "historico" / "volumes-fontes.json").read_text(encoding="utf-8"))
     db = str(volumes.get("_db_ifdata") or "")
     if len(db) != 6:
         raise SystemExit("Sem data-base do IF.data em historico/volumes-fontes.json — rode o radar antes.")
-    base_yoy, tri_anterior = _anomes_menos(db, 12), _anomes_menos(db, 3)
-    url_val = (f"{g.OLINDA}/IFDATA/versao/v1/odata/IfDataValores("
-               f"AnoMes=@AnoMes,TipoInstituicao=@TipoInstituicao,Relatorio=@Relatorio)")
-    tmp = Path(tempfile.mkdtemp(prefix="copia-ifdata-", dir=BASE / "historico"))
-    manifesto = {"data_base": db, "base_yoy": base_yoy, "arquivos": {}}
-    try:
-        for am in (db, tri_anterior):            # os 2 trimestres que o histórico revalida
-            rows = g._fetch_ifdata_cadastro(am)
-            if not rows:
-                raise SystemExit(f"IfDataCadastro {am} não veio — a API está no ar? Nada foi alterado.")
-            _grava(tmp, f"cadastro-{am}", rows)
-            manifesto["arquivos"][f"cadastro-{am}"] = len(rows)
-        pedidos = [(am, 3, "1") for am in (db, base_yoy)] + \
-                  [(am, 1, r) for am in (db, base_yoy) for r in RELATORIOS_INDICADORES]
-        for am, ti, rel in pedidos:
-            data = g.fetch_json(url_val, {"@AnoMes": am, "@TipoInstituicao": ti,
-                                          "@Relatorio": f"'{rel}'", "$format": "json",
-                                          "$top": 200000})
-            rows = (data or {}).get("value") if isinstance(data, dict) else None
-            if not rows:
-                raise SystemExit(f"IfDataValores {am} tipo {ti} relatório {rel} não veio. Nada foi alterado.")
-            _grava(tmp, f"valores-{am}-t{ti}-r{rel}", rows)
-            manifesto["arquivos"][f"valores-{am}-t{ti}-r{rel}"] = len(rows)
-        import datetime as dt
-        manifesto["congelado_em"] = dt.datetime.now().strftime("%d/%m/%Y %H:%M")
-        (tmp / "manifesto.json").write_text(json.dumps(manifesto, ensure_ascii=False, indent=1),
-                                            encoding="utf-8")
-        destino = BASE / SUBPASTA_COPIA
-        if destino.exists():
-            shutil.rmtree(destino)
-        tmp.rename(destino)
-    finally:
-        if tmp.exists():
-            shutil.rmtree(tmp, ignore_errors=True)
-    tamanho = sum(p.stat().st_size for p in (BASE / SUBPASTA_COPIA).iterdir()) / 1e6
-    print(f"IF.data congelado: data-base {db} (YoY {base_yoy}), {len(manifesto['arquivos'])} "
-          f"arquivos, {tamanho:.1f} MB em {SUBPASTA_COPIA}")
+    ok, msg = copia_ifdata.congela(BASE, db, g.fetch_json, g.OLINDA, g._fetch_ifdata_cadastro)
+    print(msg)
+    if not ok:
+        raise SystemExit(1)
 
 
 # ---------------------------------------------------------------------------- copiar

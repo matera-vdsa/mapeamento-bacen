@@ -31,6 +31,7 @@ prospecção** (pontuação por produto e "Contas da semana").
 | `juros_modalidades.py` | modalidades de crédito em que cada instituição opera (ranking de taxas de juros) e as novas em 12 meses |
 | `openfinance_detalhe.py` | papéis e APIs-chave de cada organização no diretório do Open Finance |
 | `contratos.py` | contrato declarativo por fonte: detecta coluna renomeada, valor que some, campo que muda de formato |
+| `copia_ifdata.py` | cópia congelada do IF.data para ensaios; renovada sozinha a cada trimestre novo |
 | `conglomerados_semente.py` | nomes de conglomerados para instalação nova (o BCB deixou de publicá-los) |
 
 ## Como rodar
@@ -106,7 +107,7 @@ pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" --paths codi
   codigo/atualizar_mapeamento_bacen.py
 ```
 
-Validação dos dados: `python codigo/testes_validacao.py` — 76 testes em 8 camadas
+Validação dos dados: `python codigo/testes_validacao.py` — 77 testes em 8 camadas
 (integridade, consistência entre abas, reverificação contra as APIs do BCB ao vivo, âncoras
 de mercado, caça a erros, cobertura das abas + pisos de preenchimento, e priorização —
 pontuação, contas da semana, série histórica e os indicadores novos reconferidos linha a
@@ -118,7 +119,7 @@ após qualquer mudança no gerador; depois de mexer nos testes, rode também
 
 | Ferramenta | Para quê |
 |---|---|
-| `ensaio_ifdata.py` | Roda o gerador e os testes numa **cópia** da ferramenta com o IF.data congelado, para validar mudanças quando a API do IF.data está fora (aconteceu de 30/11 a 04/12/2026). `congelar` (com a API no ar) grava a cópia em `historico/copia-ifdata/`; `copiar <pasta>` cria a cópia isolada; `gerador <pasta>` e `testes <pasta>` rodam nela. No ensaio, o teste D7 não prova nada (compara o cache com ele mesmo). |
+| `ensaio_ifdata.py` | Roda o gerador e os testes numa **cópia** da ferramenta com o IF.data congelado, para validar mudanças quando a API do IF.data está fora (aconteceu de 30/11 a 04/12/2026). A cópia fica em `historico/copia-ifdata/` e **o gerador a renova sozinho quando chega trimestre novo** (`copia_ifdata.py`); `congelar` força a renovação à mão; `copiar <pasta>` cria a cópia isolada; `gerador <pasta>` e `testes <pasta>` rodam nela. No ensaio, o teste D7 não prova nada (compara o cache com ele mesmo). |
 | `verifica_mutacoes.py` | O teste dos testes: adultera planilha e resumo de 4 formas em cópias temporárias e exige que cada adulteração derrube o teste que a protege. Rode depois de mexer em `testes_validacao.py` (6 a 10 min; `--congelado` usa o IF.data congelado). |
 
 ```

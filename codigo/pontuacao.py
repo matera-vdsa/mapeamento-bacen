@@ -48,7 +48,8 @@ REDUTOR_MEMBRO_NAO_LIDER = 0.5
 # pontos, inclusive as de R$ 1 mi (174 com ativo abaixo de R$ 50 mi ou sem dado)
 REDUTOR_COOP_PEQUENA, ATIVO_COOP_PEQUENA = 0.6, 50
 REDUTOR_COOP_ASSOCIACAO_RESTRITA = 0.8          # empregados ou servidores
-TETO_CRESCIMENTO_PADRAO = 300                   # mesmo padrão do config.json do gerador
+TETO_CRESCIMENTO_PADRAO = 300
+CHAVES_VAREJO = 10_000                          # abaixo disso o banco não tem varejo no Pix                   # mesmo padrão do config.json do gerador
 
 ORDEM_SEGMENTO = {"S1": 1, "S2": 2, "S3": 3, "S4": 4, "S5": 5}
 
@@ -67,7 +68,7 @@ def _fmt_mi(v):
 
 def contexto_da_linha(linha, eventos=None, membros_do_grupo=0, subiu_segmento="",
                       pix_tipo="", modalidades_novas=None, pedido_nova_licenca="",
-                      pix_ok=True, teto_crescimento=TETO_CRESCIMENTO_PADRAO):
+                      pix_ok=True, teto_crescimento=TETO_CRESCIMENTO_PADRAO, chaves_ok=True):
     """Junta, para uma linha da aba Autorizadas, os sinais que não estão nas colunas."""
     return {
         "eventos": eventos or [],                 # [{"data", "categoria", "detalhe"}] da janela
@@ -78,6 +79,7 @@ def contexto_da_linha(linha, eventos=None, membros_do_grupo=0, subiu_segmento=""
         "pedido_nova_licenca": pedido_nova_licenca,  # segmento pretendido de pedido em aberto
         # Pix fora do ar não pode virar "fora do Pix" para 1.193 contas
         "pix_ok": pix_ok,
+        "chaves_ok": chaves_ok,
         # acima disso o crescimento é reorganização societária, não sinal (como no ranking)
         "teto_crescimento": teto_crescimento,
     }
@@ -163,6 +165,13 @@ def pontua(linha, ctx):
                 soma("Core", -10, "ativo acima de R$ 30 bi (stack próprio provável)")
             else:
                 soma("Core", 20 if ativo >= 500 else 8, f"ativo {_fmt_mi(ativo)}")
+        # banco sem varejo (fora do Pix ou com poucas chaves): estrangeiro de atacado, cativo
+        # de montadora/indústria, de câmbio. Também compra core, mas depois do banco de varejo
+        # (91 dos 113 bancos fora de S1/S2 em 04/12/2026, 62 deles com Core >= 55)
+        # só com Pix e chaves sadios: fonte fora do ar faria todo banco parecer "sem varejo"
+        if (ctx.get("pix_ok", True) and ctx.get("chaves_ok", True)
+                and (not no_pix or chaves < CHAVES_VAREJO)):
+            soma("Core", -15, "banco sem varejo no Pix (fora do Pix ou com poucas chaves)")
         soma("Core", {"S3": 10, "S4": 15, "S5": 8}.get(seg, 0), f"segmento {seg}")
     elif t.startswith(("Agência de Fomento", "Banco de Desenvolvimento")):
         soma("Core", 20, t)

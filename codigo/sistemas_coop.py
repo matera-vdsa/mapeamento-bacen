@@ -60,6 +60,20 @@ SISTEMAS_COOP = [
 # o módulo só sabe que nenhum token casou (ver ressalvas no fim do arquivo).
 ROTULO_SEM_SISTEMA = "Nenhum grande sistema identificado"
 
+# Marcas que se repetem entre cooperativas mas NÃO têm central nem confederação no cadastro
+# do BCB (medido em 04/12/2026: todas as centrais estão nos 7 sistemas acima). Não viram
+# "sistema" — sem central não há quem decida a plataforma, e o redutor de sistema estaria
+# errado —, só aparecem no rótulo para o SDR saber que a marca é compartilhada.
+MARCAS_SEM_CENTRAL = [("Sulcredi", ["sulcredi"])]
+
+
+def rotulo_sem_sistema(nome, fantasia="", sigla="", site="", email=""):
+    texto = " ".join(str(x or "") for x in (nome, fantasia, sigla, site, email)).lower()
+    for marca, tokens in MARCAS_SEM_CENTRAL:
+        if any(t in texto for t in tokens):
+            return f"{ROTULO_SEM_SISTEMA} (marca {marca}, sem central no cadastro do BCB)"
+    return ROTULO_SEM_SISTEMA
+
 # Tipos (BCB) e classes (BcBase) das entidades que REPRESENTAM o sistema, não uma singular.
 # Medido em 30/11: 2 bancos cooperativos (Sicoob, Sicredi), 1 confederação de serviços
 # (Sicoob), 26 centrais e 2 confederações de crédito (Cresol, Sicredi) — 31 entidades,

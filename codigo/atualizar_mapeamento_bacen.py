@@ -43,6 +43,7 @@ import requests
 # Módulos do próprio radar (mesma pasta). Import estático de propósito: o PyInstaller
 # só embute no .exe o que enxerga como import.
 import contratos
+import copia_ifdata
 import envio_email
 import gatilhos
 import regulatorio
@@ -1417,7 +1418,8 @@ def enriquece_autorizadas(linhas, *, of_cnpjs, of_det, indicadores, juros_atuais
                                                   l["Site"], l["E-mail"])
             if c:
                 sistema_por_cnpj[c] = s
-            rotulo_sis = s or sistemas_coop.ROTULO_SEM_SISTEMA
+            rotulo_sis = s or sistemas_coop.rotulo_sem_sistema(l["Nome"], l["Nome fantasia"],
+                                                               l["Sigla"], l["Site"], l["E-mail"])
         else:
             s, rotulo_sis = "", ""
         l = _insere_apos(l, "Categoria da cooperativa", {"Sistema cooperativo": rotulo_sis})
@@ -1472,7 +1474,7 @@ def _evento_vale(e, linha, pedidos_licenca):
 
 
 def pontua_autorizadas(linhas, *, janela, pedidos_licenca, migracoes, pix_map, juros_novas, hoje,
-                       pix_ok=True, teto_crescimento=300, suspensa=""):
+                       pix_ok=True, teto_crescimento=300, suspensa="", chaves_ok=True):
     """Pontuação 0-100 por produto + colunas de priorização. Devolve
     (linhas, scores_por_cnpj, eventos_por_cnpj)."""
     from collections import Counter
@@ -1498,7 +1500,7 @@ def pontua_autorizadas(linhas, *, janela, pedidos_licenca, migracoes, pix_map, j
             subiu_segmento=subiu.get(c, ""),
             pix_tipo=TIPO_PIX.get((pix_map.get(c) or {}).get("tipoParticipanteSpi"), ""),
             modalidades_novas=juros_novas.get(c), pedido_nova_licenca=pedidos_licenca.get(c, ""),
-            pix_ok=pix_ok, teto_crescimento=teto_crescimento)
+            pix_ok=pix_ok, teto_crescimento=teto_crescimento, chaves_ok=chaves_ok)
         if suspensa:
             # sem segmento, conglomerado e porte, os redutores de S1/S2 e de "não líder"
             # somem: em 30/11/2026 (IF.data com HTTP 500) a Getnet, S1 do Santander, entrava
@@ -2205,8 +2207,13 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje, avisos=None,
         # famílias: na primeira, todas pareceriam novas.
         if "of_familias" in anterior and "of_familias" in estado:
             chave_api = openfinance_detalhe.APIS_CHAVE
+            # API que sumiu numa semana (servidor em manutenção, certificação renovando) e
+            # voltou na seguinte não é API nova: só conta se não foi vista nos últimos 90 dias
+            mem = anterior.get("of_familias_vistas") or {}
+            limite_mem = (hoje - dt.timedelta(days=90)).isoformat()
             for c in sorted(set(estado["of_familias"]) & set(anterior["of_familias"])):
-                novas = set(estado["of_familias"][c]) - set(anterior["of_familias"][c])
+                novas = {f for f in set(estado["of_familias"][c]) - set(anterior["of_familias"][c])
+                         if (mem.get(c) or {}).get(f, "") < limite_mem}
                 rotulos = sorted(chave_api[f] for f in novas if f in chave_api)
                 if rotulos:
                     ev("Publicou API no Open Finance", nome_de(c), ", ".join(rotulos), c)
@@ -2214,9 +2221,13 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje, avisos=None,
     # ainda não tinha saído. Compara pela chave normalizada (o rótulo é só exibição).
     if comparavel("juros") and "juros_novas" in anterior and "juros_novas" in estado:
         mn_ant = anterior["juros_novas"]
+        # modalidade que saiu do ranking por uma semana e voltou não é linha nova
+        mem = anterior.get("juros_vistas") or {}
+        limite_mem = (hoje - dt.timedelta(days=90)).isoformat()
         for c in sorted(estado["juros_novas"]):
             atual_c = estado["juros_novas"][c]
-            novas = sorted(set(atual_c) - set(mn_ant.get(c) or {}))
+            novas = sorted(k for k in set(atual_c) - set(mn_ant.get(c) or {})
+                           if (mem.get(c) or {}).get(k, "") < limite_mem)
             if novas and c in atu:
                 ev("Entrou em modalidade de crédito nova", nome_de(c),
                    ", ".join(atual_c[k] for k in novas), c)
@@ -3016,8 +3027,10 @@ DICIONARIO = (
         "Pedido feito por pessoa física: o nome não é reproduzido (regra de dados pessoais da Matera)"),
        ("Sistema cooperativo", "Sicoob / Sicredi / Unicred / Cresol / Ailos / Credisis / Uniprime",
         "Inferido do nome, nome fantasia, site e e-mail cadastrados no BCB (sistemas_coop.py). "
-        "'Nenhum grande sistema identificado' não prova independência: a singular pode ser de "
-        "um sistema menor ou não usar o nome do sistema"),
+        "'Nenhum grande sistema identificado' não prova independência: a singular pode não usar "
+        "o nome do sistema. Em 04/12/2026 todas as centrais do cadastro estavam nos 7 sistemas; "
+        "marca compartilhada sem central (ex.: Sulcredi) aparece entre parênteses e não conta "
+        "como sistema"),
        ("Open Finance", "Via sistema X",
         "A singular não está no diretório, mas a confederação/central do sistema X está — "
         "costuma atender as singulares pelo próprio servidor. Não diz quais APIs atendem a singular"),
@@ -3052,7 +3065,9 @@ DICIONARIO = (
        ("Produto mais aderente / Pontuação / Porquê", "0 a 100",
         "Heurística de marketing (pontuacao.py), NÃO dado do BCB: soma pontos por tipo, porte, "
         "crescimento e eventos recentes, com redutores (S1 x0,2; S2 x0,5; sistema cooperativo "
-        "x0,25; membro não líder de conglomerado x0,5). As colunas 'Score <produto>' trazem os 6"),
+        "x0,25; membro não líder de conglomerado x0,5; cooperativa pequena x0,6; de empregados "
+        "x0,8) e desconto de 15 pontos em Core para banco sem varejo no Pix (fora do Pix ou com "
+        "menos de 10 mil chaves). As colunas 'Score <produto>' trazem os 6"),
        ("Eventos recentes (180 d)", "lista",
         "Movimentos detectados pelo radar nos últimos 180 dias, com a data da execução que "
         "detectou — não só desde a última execução"),
@@ -3442,6 +3457,24 @@ def main():
         estado["juros_novas"] = {c: {juros_modalidades._sem_acento(r): r for r in sorted(v)}
                                  for c, v in juros_novas.items()}
     anterior = carrega_estado_anterior(hoje)
+    # memória de "visto por último em" (12 meses): impede que uma API ou modalidade que some
+    # por uma semana e volta seja anunciada de novo como novidade
+    corte_mem = (hoje - dt.timedelta(days=365)).isoformat()
+
+    def memoria(chave, atuais_por_cnpj, fonte_ok):
+        mem = {c: {k: d for k, d in v.items() if d >= corte_mem}
+               for c, v in ((anterior or {}).get(chave) or {}).items()}
+        if fonte_ok:
+            for c, itens in atuais_por_cnpj.items():
+                for k in itens:
+                    mem.setdefault(c, {})[k] = hoje.isoformat()
+        return {c: v for c, v in mem.items() if v}
+    estado["of_familias_vistas"] = memoria(
+        "of_familias_vistas", {c: d.get("familias") or [] for c, d in of_det.items()},
+        fontes_ok.get("openfinance"))
+    estado["juros_vistas"] = memoria(
+        "juros_vistas", {c: [juros_modalidades._sem_acento(m) for m in v] for c, v in juros_atuais.items()},
+        SAUDE.get("juros"))
     ja_autorizadas = set()
     for e_h in carrega_estados():
         if e_h.get("data", "") < hoje.isoformat():
@@ -3479,6 +3512,7 @@ def main():
         autorizadas, janela=janela, pedidos_licenca=pedidos_licenca, migracoes=migracoes,
         pix_map=pix_map, juros_novas=juros_novas, hoje=hoje,
         pix_ok=bool(SAUDE.get("pix", True) and pix_rows),
+        chaves_ok=bool(SAUDE.get("chaves", True) and chaves),
         teto_crescimento=cfg_num("crescimento_maximo_plausivel_pct", 10, 100000),
         suspensa=suspensa)
     contas = [] if suspensa else pontuacao.contas_da_semana(autorizadas, scores, eventos_por_cnpj, hoje)
@@ -3568,6 +3602,14 @@ def main():
     escreve_dashboard(dash, autorizadas, proc, pix_linhas, of_linhas, regimes,
                       migracoes, novidades, fila, meta, contas=contas, serie=serie,
                       contas_vazio=contas_vazio, gatilhos_sdr=gat, calendario=calend)
+
+    # cópia do IF.data para ensaio (codigo/ferramentas/ensaio_ifdata.py): renova sozinha
+    # quando chega trimestre novo — foi o que permitiu validar o radar na queda de 30/11
+    if (db_ifdata != "indisponível" and fontes_ok.get("ifdata") and SAUDE.get("valores", True)
+            and db_ifdata > copia_ifdata.data_base_da_copia(OUT_DIR)):
+        _ok_copia, msg_copia = copia_ifdata.congela(OUT_DIR, db_ifdata, fetch_json, OLINDA,
+                                                    _fetch_ifdata_cadastro)
+        print(f"  {msg_copia}")
 
     pasta_compartilhada = CONFIG.get("pasta_compartilhada") or ""
     if not isinstance(pasta_compartilhada, str):

@@ -954,8 +954,11 @@ def main():
         if "recém-autorizada" in q:
             checks.append((bool(_reg.search(r"Nova autorizada \(\d\d/\d\d\)|Começou a operar", ev_a)),
                            "recém-autorizada sem evento"))
-        if "fora do Pix" in q:
+        if "fora do Pix" in q and "sem varejo no Pix" not in q:
             checks.append((not a["Participa do Pix"], "fora do Pix mas participa"))
+        if "sem varejo no Pix" in q:
+            checks.append((not a["Participa do Pix"] or (a["Chaves Pix (qtd)"] or 0) < 10000,
+                           "'sem varejo no Pix' mas tem varejo"))
         if "entrou no Pix" in q:
             checks.append(("Novo participante do Pix" in ev_a, "entrou no Pix sem evento"))
         if "mudou de licença" in q:
@@ -1510,6 +1513,13 @@ def main():
                           if str(r.get("prazo", "")) >= data_planilha.isoformat())
         teste("H10 calendário regulatório: nenhum prazo futuro do regulatorio.json sumiu da aba",
               futuros == 0, f"{futuros} prazo(s) futuro(s) no regulatorio.json não apareceram na aba")
+
+    # H11 — a cópia congelada do IF.data (insumo do ensaio com a API fora) está na mesma
+    #       data-base da planilha: o gerador a renova sozinho quando chega trimestre novo
+    man = PASTA / "historico" / "copia-ifdata" / "manifesto.json"
+    db_copia = json.loads(man.read_text(encoding="utf-8")).get("data_base") if man.exists() else None
+    teste(f"H11 cópia congelada do IF.data em dia (cópia {db_copia}, planilha {anomes})",
+          db_copia == anomes, "rode: python codigo/ferramentas/ensaio_ifdata.py congelar")
 
     # ================= RESUMO =================
     total = len(RESULTADOS)
