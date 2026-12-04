@@ -1,0 +1,32 @@
+codigo/pontuacao.py
+  s_9520d7d2961fd4::t_2c31b40dd6fcf0 51-52,71,82,168-174
+codigo/testes_validacao.py
+  s_9520d7d2961fd4::t_2a7b55bdca0479 957,959-961,1517-1523
+codigo/ferramentas/ensaio_ifdata.py
+  s_9520d7d2961fd4::t_260b0c632421ab 27,46-47,50,55-58
+codigo/atualizar_mapeamento_bacen.py
+  s_9520d7d2961fd4::t_2c31b40dd6fcf0 46,1421-1422,1477,1503,2210-2213,2215-2216,2224-2226,2229-2230,3460-3477,3515,3606-3613
+  s_9520d7d2961fd4::t_a79783fc63d92f 3030-3033,3068-3070
+codigo/sistemas_coop.py
+  s_9520d7d2961fd4::t_2c31b40dd6fcf0 63-76
+README.md
+  s_9520d7d2961fd4::t_292e7e8465fde2 34,110,122
+codigo/copia_ifdata.py
+  s_9520d7d2961fd4::t_1e6d851d8d013d 1-82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "34b17c264610edd4fa07c27681bebf28032449ab",
+  "prompts": {},
+  "sessions": {
+    "s_9520d7d2961fd4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "222ab8f3-3b15-49da-a9a1-77cb060e0920",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Vitor da Silva Ammari <vitor.ammari@matera.com>"
+    }
+  }
+}
