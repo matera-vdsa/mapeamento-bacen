@@ -60,6 +60,18 @@ de mercado, caça a erros, cobertura das abas + pisos de preenchimento, e priori
 pontuação, contas da semana, série histórica e os indicadores novos reconferidos linha a
 linha no IF.data). Rode após qualquer mudança no gerador.
 
+### Ferramentas de manutenção (`codigo/ferramentas/`)
+
+| Ferramenta | Para quê |
+|---|---|
+| `ensaio_ifdata.py` | Roda o gerador e os testes numa **cópia** da ferramenta com o IF.data congelado, para validar mudanças quando a API do IF.data está fora (aconteceu de 30/11 a 04/12/2026). `congelar` (com a API no ar) grava a cópia em `historico/copia-ifdata/`; `copiar <pasta>` cria a cópia isolada; `gerador <pasta>` e `testes <pasta>` rodam nela. No ensaio, o teste D7 não prova nada (compara o cache com ele mesmo). |
+| `verifica_mutacoes.py` | O teste dos testes: adultera planilha e resumo de 4 formas em cópias temporárias e exige que cada adulteração derrube o teste que a protege. Rode depois de mexer em `testes_validacao.py` (6 a 10 min; `--congelado` usa o IF.data congelado). |
+
+```
+python codigo/ferramentas/ensaio_ifdata.py congelar
+python codigo/ferramentas/verifica_mutacoes.py
+```
+
 ## Configuração — `config.json` na raiz
 
 Criado com os padrões na primeira execução. Vale igual para o `.exe` e para o `.py`

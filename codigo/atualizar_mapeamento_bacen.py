@@ -2776,9 +2776,18 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
     cols_serie = ["Execução", "Autorizadas", "Fila de autorização", "Fila: ativos virtuais (SPSAV)",
                   "Fila sem SPSAV", "Participantes do Pix", "Open Finance (organizações)",
                   "Fontes com problema na execução"]
+    ultimas = serie[-10:]
+
+    def cel_serie(s, k):
+        # execução em que o PRÓPRIO radar mudou a leitura de uma fonte: sem a marca, o salto
+        # do Open Finance de 69 para 107 em 03/08 parecia crescimento de mercado
+        v = esc(str(s.get(k, "")))
+        return f"<td class='c'>{v}{'*' if k == 'Execução' and s.get('Nota de método') else ''}</td>"
     serie_html = "".join(
-        "<tr>" + "".join(f"<td class='c'>{esc(str(s.get(k, '')))}</td>" for k in cols_serie) + "</tr>"
-        for s in serie[-10:]) or "<tr><td>sem histórico</td></tr>"
+        "<tr>" + "".join(cel_serie(s, k) for k in cols_serie) + "</tr>"
+        for s in ultimas) or "<tr><td>sem histórico</td></tr>"
+    notas_serie = "".join(f"<p class='vazio'>* {esc(s['Execução'])}: {esc(s['Nota de método'])}</p>"
+                          for s in ultimas if s.get("Nota de método"))
     th_serie = "".join(f"<th>{esc(k)}</th>" for k in cols_serie)
     kpis =[("Autorizadas", len(autorizadas)), ("Em autorização", len(proc)),
             ("Participantes Pix", len(pix_linhas)), ("Open Finance", len(of_linhas)),
@@ -2812,7 +2821,8 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
     header h1{margin:0;font-size:20px}header p{margin:4px 0 0;opacity:.85;font-size:12px}
     main{max-width:1180px;margin:20px auto;padding:0 16px;display:grid;
          grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
-    .card{background:#fff;border-radius:10px;padding:16px 18px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+    .card{background:#fff;border-radius:10px;padding:16px 18px;box-shadow:0 1px 4px rgba(0,0,0,.08);
+          overflow-x:auto}
     .card.full{grid-column:1/-1}
     h2{font-size:14px;margin:0 0 12px;color:#2E75B6;text-transform:uppercase;letter-spacing:.4px}
     .kpis{display:flex;flex-wrap:wrap;gap:12px;grid-column:1/-1}
@@ -2865,7 +2875,7 @@ chaves Pix {meta['db_chaves']} · fonte: dados abertos BCB</p></header>
 <table><tr><th>Conta</th><th>Produto</th><th>Pontos</th><th>Por que agora</th><th>Gancho</th></tr>{contas_html}</table>
 <p class='vazio'>Pontuação é heurística de marketing (pontuacao.py), não dado do BCB.</p></div>
 <div class="card full"><h2>Mercado em movimento — execuções do radar</h2>
-<table><tr>{th_serie}</tr>{serie_html}</table></div>
+<table><tr>{th_serie}</tr>{serie_html}</table>{notas_serie}</div>
 <div class="card full"><h2>Novidades desde a última execução</h2>
 <table><tr><th>Categoria</th><th>Instituição</th><th>Detalhe</th></tr>{nov_html}</table></div>
 </main>
