@@ -1,0 +1,30 @@
+.gitignore
+  s_9520d7d2961fd4::t_dd5cbe8ca92489 23-25
+codigo/atualizar_mapeamento_bacen.py
+  s_9520d7d2961fd4::t_dd5cbe8ca92489 38,46,114-117,3504-3638,3642-3648,3650-3651
+codigo/envio_email.py
+  s_9520d7d2961fd4::t_cd67c6b590b9cd 207-209
+  s_9520d7d2961fd4::t_d35c9114babeea 1-206,210-341
+README.md
+  s_9520d7d2961fd4::t_08184e07c5cc2e 81
+  s_9520d7d2961fd4::t_10a18e00838eca 45-46
+  s_9520d7d2961fd4::t_3a5d7671717dfc 25
+  s_9520d7d2961fd4::t_9b2ae58955075d 48-71
+  s_9520d7d2961fd4::t_dcf108abb41892 47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b06c5da3adda7918199d2d9a3a306c237f66cc6b",
+  "prompts": {},
+  "sessions": {
+    "s_9520d7d2961fd4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "222ab8f3-3b15-49da-a9a1-77cb060e0920",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Vitor da Silva Ammari <vitor.ammari@matera.com>"
+    }
+  }
+}
