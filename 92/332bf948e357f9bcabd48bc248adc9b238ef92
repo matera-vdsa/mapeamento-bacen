@@ -1,0 +1,28 @@
+codigo/ferramentas/ensaio_ifdata.py
+  s_9520d7d2961fd4::t_fbbe53e0fe1e6f 1-210
+codigo/atualizar_mapeamento_bacen.py
+  s_9520d7d2961fd4::t_375d63eb919c4e 2779-2785,2787-2790
+  s_9520d7d2961fd4::t_3b2d89788f6500 2824-2825
+  s_9520d7d2961fd4::t_d0328c26df1796 2878
+README.md
+  s_9520d7d2961fd4::t_17845236d42304 63-74
+codigo/ferramentas/verifica_mutacoes.py
+  s_9520d7d2961fd4::t_be5b86eb0e06a3 1-124,136-155
+  s_9520d7d2961fd4::t_6daf0a1c423dee 125-135
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "92332bf948e357f9bcabd48bc248adc9b238ef92",
+  "prompts": {},
+  "sessions": {
+    "s_9520d7d2961fd4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "222ab8f3-3b15-49da-a9a1-77cb060e0920",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Vitor da Silva Ammari <vitor.ammari@matera.com>"
+    }
+  }
+}
