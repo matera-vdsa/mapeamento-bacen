@@ -2,11 +2,14 @@
 """
 Bateria de validação do Radar BACEN
 ====================================
-Roda contra a planilha mais recente e valida em 4 camadas:
+Roda contra a planilha mais recente e valida em 7 camadas:
   A. Integridade   — CNPJs com dígito verificador válido, sem duplicatas, domínios corretos
   B. Consistência  — cruzamentos entre abas batem (Pix, Open Finance, coops, conglomerados, visão geral)
   C. Fonte ao vivo — amostra re-baixada das APIs do BCB e comparada campo a campo
   D. Âncoras       — fatos conhecidos do mercado (Itaú S1, CNPJ do Nubank, 6 conglomerados S1...)
+  E. Caça a erros  — regressões de bugs já vistos (zeros à esquerda, nome de PF, eventos duplos)
+  F. Abas e pisos  — Novidades, resumo, fila, dicionário, Leia-me e preenchimento das colunas
+  G. Priorização   — pontuação, contas da semana, série histórica e os módulos de dados novos
 
 Uso: python testes_validacao.py
 Saída: relatório PASS/FAIL por teste + detalhes de cada divergência encontrada.
@@ -584,7 +587,7 @@ def main():
     # registro antes identificado por código interno: Onstar, Lifetime, Trindade)
     nov_e = le_aba(wb, "Novidades")
     from atualizar_mapeamento_bacen import _normaliza_nome as _nn
-    novas_n = {_nn(str(n["Item"])) for n in nov_e if n["Categoria"] == "Nova autorizada"}
+    novas_n = {_nn(str(n["Item"])) for n in nov_e if str(n["Categoria"]).startswith("Nova autorizada")}
     sairam_n = {_nn(str(n["Item"])) for n in nov_e if n["Categoria"] == "Deixou de ser autorizada"}
     teste("E9 nenhuma instituição publicada ao mesmo tempo como nova e como saída",
           not (novas_n & sairam_n), str(sorted(novas_n & sairam_n)[:3]))
@@ -639,8 +642,12 @@ def main():
         fontes_reais = e_hoje.get("fontes_ok") or {
             "seg_oficial": True, "ifdata": True, "processos": True,
             "pix": True, "openfinance": True}
+        ja_aut = set()
+        for p_est in estados[:-1]:
+            ja_aut |= set(json.loads(p_est.read_text(encoding="utf-8")).get("autorizadas") or {})
         recalc, _ = ger.monta_novidades(e_hoje, e_ant, ent, fontes_reais,
-                                        dt.date.fromisoformat(e_hoje["data"]))
+                                        dt.date.fromisoformat(e_hoje["data"]),
+                                        ja_autorizadas=ja_aut)
         IGNORAR = ("Referência", "Fonte com problema")
         # par (categoria, item): antes só as CONTAGENS por categoria eram comparadas, então
         # um evento trocado por outro dentro da mesma categoria passava
@@ -655,19 +662,83 @@ def main():
     else:
         teste("F1 aba Novidades == diff recomputado", True, "só 1 estado — nada a comparar")
 
+    # F2 — o resumo do Teams é um ÍNDICE da planilha. Cada número e cada nome dele é
+    # confrontado com as abas; regex que não casa é FALHA (não pulo silencioso). Antes, trocar
+    # "Core 85" por "Core 99", inventar uma 11ª conta ou mudar a fila de 288 para 999 passava.
     txts = sorted((PASTA / "relatorios").glob("novidades-*.txt"))
     if txts:
+        import re as _re2
         corpo = txts[-1].read_text(encoding="utf-8")
-        itens_aba = [str(n["Item"]) for n in nov
-                     if n["Categoria"] not in ("Referência", "Primeira execução",
-                                               "Sem novidades", "Comparação suspensa")]
-        # item COMPLETO, não prefixo: 480 das 1.774 instituições compartilham os primeiros
-        # 38 caracteres (139 começam com "COOPERATIVA DE ECONOMIA E CRÉDITO MÚTU"), então
-        # a checagem por prefixo passava mesmo com um item perdido no caminho do Teams
-        corpo_norm = " ".join(corpo.split())
-        faltando = [i for i in itens_aba if " ".join(i.split()) not in corpo_norm]
-        teste("F2 resumo .txt contém o texto completo de cada item da aba Novidades",
-              not faltando, f"{len(faltando)} ausentes: {faltando[:3]}")
+        eventos_aba = [n for n in nov if n["Categoria"] not in
+                       ("Referência", "Primeira execução", "Sem novidades")]
+        err2 = []
+
+        def numero(rx, rotulo):
+            m = _re2.search(rx, corpo, _re2.M)
+            if not m:
+                err2.append(f"{rotulo}: não encontrado no resumo")
+                return None
+            return int(m.group(1).replace(".", ""))
+
+        def confere(valor, esperado, rotulo):
+            if valor is not None and valor != esperado:
+                err2.append(f"{rotulo}: resumo {valor} != planilha {esperado}")
+
+        confere(numero(r"Na planilha: (\d+) eventos", "rodapé"), len(eventos_aba), "eventos")
+        spsav = "Sociedade Prestadora de Serviços de Ativos Virtuais"
+        if "EM NÚMEROS" in corpo:
+            confere(numero(r"^\s+Autorizadas ([\d.]+)", "autorizadas"), len(aut), "autorizadas")
+            confere(numero(r"Fila de autorização ([\d.]+)", "fila"), len(proc), "fila")
+            confere(numero(r"sem ativos virtuais ([\d.]+)", "fila sem SPSAV"),
+                    sum(1 for p in proc if p["Segmento pretendido"] != spsav), "fila sem SPSAV")
+            confere(numero(r"Participantes do Pix ([\d.]+)", "Pix"),
+                    len({str(x["CNPJ raiz"]) for x in pix if x["CNPJ raiz"]}), "Pix")
+            confere(numero(r"Open Finance ([\d.]+)", "Open Finance"),
+                    len({str(x["CNPJ raiz"]) for x in of if x["CNPJ raiz"]}), "Open Finance")
+        # contas: mesma ordem, nome, produto e pontuação, nos DOIS sentidos
+        contas_aba = [c for c in le_aba(wb, "Contas da semana") if c.get("CNPJ raiz")] \
+            if "Contas da semana" in wb.sheetnames else []
+        contas_txt = _re2.findall(r"^\s+(\d+)\. (?:★ )?(.+?) \(.+\) — (.+) (\d+)$", corpo, _re2.M)
+        if len(contas_txt) != len(contas_aba):
+            err2.append(f"contas: {len(contas_txt)} no resumo, {len(contas_aba)} na aba")
+        for (pos, nome, prod, pts), c in zip(contas_txt, contas_aba):
+            if (nome, prod, int(pts)) != (_ger._curto(str(c["Conta"])), c["Produto sugerido"], c["Pontuação"]):
+                err2.append(f"conta {pos}: resumo '{nome} {prod} {pts}' != aba "
+                            f"'{_ger._curto(str(c['Conta']))} {c['Produto sugerido']} {c['Pontuação']}'")
+        # tendência e consolidação: números de volta à aba Novidades
+        pedidos_n = [n for n in eventos_aba if n["Categoria"] == "Novo pedido em análise"]
+        m = _re2.search(r"(\d+) dos (\d+) novos pedidos", corpo)
+        if m and (int(m.group(1)), int(m.group(2))) != (
+                sum(1 for n in pedidos_n if spsav in str(n["Detalhe"] or "")), len(pedidos_n)):
+            err2.append(f"tendência '{m.group(0)}' não bate com a aba Novidades")
+        m = _re2.search(r"(\d+) cooperativas deixaram de ser autorizadas", corpo)
+        coops_saida = sum(1 for n in eventos_aba if n["Categoria"] == "Deixou de ser autorizada"
+                          and "COOPERATIVA" in _nn(str(n["Item"])))
+        if (m and int(m.group(1)) != coops_saida) or (coops_saida and not m):
+            err2.append(f"consolidação: resumo {m and m.group(1)} cooperativas, aba {coops_saida}")
+        # PARA AÇÃO: cada instituição e CADA movimento citado existem na aba Novidades
+        inverso = {v: k for k, v in _ger.EVENTOS_PARA_ACAO.items()}
+        cats_por_nome = collections.defaultdict(set)
+        for n in eventos_aba:
+            cats_por_nome[_ger._curto(str(n["Item"]))].add(n["Categoria"])
+        bloco = corpo.split("PARA AÇÃO", 1)[1].split("\n\n", 1)[0] if "PARA AÇÃO" in corpo else ""
+        for linha in bloco.splitlines():
+            m = _re2.match(r"\s+• (.+?) — (.+?)(?: \(\d+ pts\))?$", linha)
+            if not m:
+                continue
+            nome, textos = m.group(1), m.group(2)
+            if nome not in cats_por_nome:
+                err2.append(f"PARA AÇÃO cita sem evento: {nome}")
+                continue
+            for tx in textos.split("; "):
+                tx = tx.replace(" (pedido aprovado)", "")
+                cat = ("Mudou de tipo de licença" if tx.startswith("licença ")
+                       else "Novo pedido em análise" if tx.startswith("pediu licença de ")
+                       else inverso.get(tx))
+                if cat not in cats_por_nome[nome]:
+                    err2.append(f"PARA AÇÃO: '{nome} — {tx}' sem esse evento na aba")
+        teste("F2 resumo .txt é índice fiel da planilha (números, contas em ordem, tendência, "
+              "consolidação e cada movimento citado)", not err2, f"{len(err2)}: {err2[:3]}")
     else:
         teste("F2 resumo .txt", False, "arquivo de novidades não encontrado")
 
@@ -735,7 +806,11 @@ def main():
     # F8 — piso de preenchimento: coluna que esvazia sem quebrar nada é o risco silencioso
     #      mais difícil de notar. Compara com a planilha ANTERIOR, não com um número fixo.
     def preenchimento(linhas, col):
-        return sum(1 for l in linhas if l.get(col) not in (None, "")) / max(1, len(linhas))
+        def cheio(v):
+            # "Nenhum grande sistema identificado" é ausência de dado, não preenchimento
+            return v not in (None, "") and not (col == "Sistema cooperativo"
+                                                and str(v).startswith("Nenhum"))
+        return sum(1 for l in linhas if cheio(l.get(col))) / max(1, len(linhas))
 
     # inclui as colunas produzidas por heurística frágil — são as que podem esvaziar
     # sem quebrar nada: 'Segmento individual' vem de cruzamento de nome contra HTML
@@ -744,16 +819,24 @@ def main():
                      "Segmento do conglomerado (IF.data)", "Segmento individual (lista oficial)",
                      "Tipo consolidado (Tcb)", "Ativo total (R$ mi)",
                      "Ativo YoY (%)", "Carteira YoY (%)", "Chaves Pix (qtd)",
-                     "Participa do Pix", "Open Finance", "Fit Matera (heurística)", "UF"]
+                     "Participa do Pix", "Open Finance", "Fit Matera (heurística)", "UF",
+                     "Sistema cooperativo", "Produto mais aderente", "Nível dos indicadores",
+                     "Índice de Basileia (%)", "Clientes de crédito (qtd)",
+                     "Modalidades de crédito (BCB)", "OF APIs-chave"]
     PISOS = {"CNPJ": 0.98, "Nome": 1.0, "Tipo de entidade (BCB)": 0.95, "Situação": 1.0,
              "Segmento do conglomerado (IF.data)": 0.70,
              "Segmento individual (lista oficial)": 0.50,
              "Tipo consolidado (Tcb)": 0.85, "Ativo total (R$ mi)": 0.70,
              "Ativo YoY (%)": 0.60, "Carteira YoY (%)": 0.45, "Chaves Pix (qtd)": 0.30,
              "Participa do Pix": 0.30, "Open Finance": 0.03,
-             "Fit Matera (heurística)": 0.90, "UF": 0.95}
+             "Fit Matera (heurística)": 0.90, "UF": 0.95,
+             # medidos em 30/11/2026: 30% (sem o rótulo "Nenhum"), 90%, 92%, 88%, 74%, 9% e 5%
+             "Sistema cooperativo": 0.25, "Produto mais aderente": 0.80,
+             "Nível dos indicadores": 0.80, "Índice de Basileia (%)": 0.75,
+             "Clientes de crédito (qtd)": 0.60, "Modalidades de crédito (BCB)": 0.07,
+             "OF APIs-chave": 0.03}
     abaixo = [(c, round(preenchimento(aut, c), 3), PISOS[c]) for c in COLS_CRITICAS
-              if preenchimento(aut, c) < PISOS[c]]
+              if c not in aut[0] or preenchimento(aut, c) < PISOS[c]]
     teste("F8 nenhuma coluna crítica abaixo do piso de preenchimento", not abaixo, str(abaixo))
 
     anteriores_xlsx = sorted((PASTA / "relatorios").glob("mapeamento-bacen-*.xlsx"))[:-1]
@@ -779,6 +862,442 @@ def main():
           f"({prop * 100:.1f}%, limite 20%)", prop <= 0.20,
           f"{len(nc_todos)} de {len(seg_of_todos)} nomes não cruzaram — o cruzamento por "
           f"nome pode ter degradado (mudança de layout ou de grafia no site do BCB)")
+
+    # ================= G. PRIORIZAÇÃO E MÓDULOS NOVOS =================
+    print("--- G. Pontuação, contas da semana, série histórica e módulos novos")
+    PRODS = ["Core", "Crédito", "Digital Twin", "Pagamentos", "RegTech", "Cash Management"]
+    TIPOS_SIS = ("Banco Múltiplo Cooperativo", "Confederação de Serviços")
+
+    def seg_de(a):
+        return a["Segmento individual (lista oficial)"] or a["Segmento do conglomerado (IF.data)"] or ""
+
+    def eh_entidade_de_sistema(a):
+        return (a["Tipo de entidade (BCB)"] in TIPOS_SIS
+                or a["Classe da cooperativa"] in ("Central", "Confederação"))
+
+    import re as _reg
+    data_planilha = dt.date.fromisoformat(arq.stem[-10:])
+    # execução com IF.data fora do ar: a pontuação sai SUSPENSA de propósito (G13 confere)
+    suspensa = bool(aut) and all(str(a.get("Porquê") or "").startswith("pontuação suspensa")
+                                 for a in aut)
+    if suspensa:
+        print("    (pontuação suspensa nesta execução — G1 a G3 conferem só a suspensão)")
+
+    def data_ddmm(s):
+        """'14/10' -> date no ano certo (a janela é de 180 dias, então no máximo 1 virada)."""
+        d = dt.date(data_planilha.year, int(s[3:5]), int(s[:2]))
+        return d if d <= data_planilha else d.replace(year=d.year - 1)
+
+    def ult_evento(a):
+        datas = [data_ddmm(x) for x in _reg.findall(r"\((\d\d/\d\d)\)", str(a.get("Eventos recentes (180 d)") or ""))]
+        return max(datas) if datas else None
+
+    # G1 — scores inteiros 0-100, produto publicado = maior score, e TODA afirmação do
+    #      "Porquê" confere com as colunas da própria linha (antes, trocar o porquê entre duas
+    #      contas, ou dizer "recém-autorizada" para conta parada desde julho, passava)
+    err = []
+    for a in ([] if suspensa else aut):
+        sc = {p: a.get(f"Score {p}") for p in PRODS}
+        if any(not isinstance(v, int) or not 0 <= v <= 100 for v in sc.values()):
+            err.append((a["Nome"][:30], "score fora de 0-100"))
+            continue
+        mx = max(sc.values())
+        if mx == 0:
+            if a.get("Produto mais aderente"):
+                err.append((a["Nome"][:30], "produto publicado sem nenhum ponto"))
+            continue
+        if a.get("Pontuação") != mx or sc.get(a.get("Produto mais aderente")) != mx:
+            err.append((a["Nome"][:30], f"{a.get('Produto mais aderente')} {a.get('Pontuação')} != máx {mx}"))
+            continue
+        # o "Porquê" INTEIRO: uma afirmação depois de "| redutor:" também tem de ser verdade
+        # (os textos dos redutores não colidem com os padrões conferidos abaixo)
+        q = str(a.get("Porquê") or "")
+        if not q:
+            err.append((a["Nome"][:30], "pontuação sem porquê"))
+            continue
+        ev_a = str(a.get("Eventos recentes (180 d)") or "")
+        nivel = str(a.get("Nível dos indicadores") or "")
+        do_grupo_esperado = bool(nivel) and not (nivel.startswith("Instituição") or "só esta instituição" in nivel)
+        checks = []
+        # "subiu de segmento S5->S4" cita a migração, não o segmento atual
+        for m in _reg.finditer(r"(?<!de )segmento (S\d)(?!-)", q):
+            checks.append((m.group(1) == seg_de(a), f"segmento {m.group(1)} vs {seg_de(a)}"))
+        for m in _reg.finditer(r"(?<!carteira )(?<!crédito )ativo R\$ ([\d.]+) mi", q):
+            v = a["Ativo total (R$ mi)"]
+            checks.append((isinstance(v, (int, float)) and int(m.group(1).replace(".", "")) == round(v),
+                           f"ativo {m.group(1)} vs {v}"))
+        for m in _reg.finditer(r"carteira R\$ ([\d.]+) mi", q):
+            v = a["Carteira de crédito (R$ mi)"]
+            checks.append((isinstance(v, (int, float)) and int(m.group(1).replace(".", "")) == round(v),
+                           f"carteira {m.group(1)} vs {v}"))
+        for m in _reg.finditer(r"carteira ([+-]?\d+)% a/a", q):
+            v = a["Carteira YoY (%)"]
+            checks.append((isinstance(v, (int, float)) and abs(int(m.group(1)) - v) < 0.51,
+                           f"carteira {m.group(1)}% vs {v}"))
+        for m in _reg.finditer(r"ativo \+(\d+)% a/a", q):
+            v = a["Ativo YoY (%)"]
+            checks.append((isinstance(v, (int, float)) and abs(int(m.group(1)) - v) < 0.51,
+                           f"ativo {m.group(1)}% vs {v}"))
+        for m in _reg.finditer(r"clientes de crédito \+(\d+)% a/a", q):
+            v = a["Clientes de crédito YoY (%)"]
+            checks.append((isinstance(v, (int, float)) and abs(int(m.group(1)) - v) < 0.51,
+                           f"clientes {m.group(1)}% vs {v}"))
+        for m in _reg.finditer(r"Basileia (-?[\d.]+)%", q):
+            v = a["Índice de Basileia (%)"]
+            checks.append((isinstance(v, (int, float)) and abs(float(m.group(1)) - v) < 0.051,
+                           f"Basileia {m.group(1)} vs {v}"))
+        for m in _reg.finditer(r"([\d.]+) chaves Pix", q):
+            v = a["Chaves Pix (qtd)"] or 0
+            checks.append((int(m.group(1).replace(".", "")) == round(v), f"chaves {m.group(1)} vs {v}"))
+        if "(do grupo)" in q or any(k in q for k in ("Basileia", "clientes de crédito", "carteira PJ")):
+            checks.append((("(do grupo)" in q) == do_grupo_esperado, f"'(do grupo)' vs nível '{nivel[:25]}'"))
+        if "recém-autorizada" in q:
+            checks.append((bool(_reg.search(r"Nova autorizada \(\d\d/\d\d\)|Começou a operar", ev_a)),
+                           "recém-autorizada sem evento"))
+        if "fora do Pix" in q:
+            checks.append((not a["Participa do Pix"], "fora do Pix mas participa"))
+        if "entrou no Pix" in q:
+            checks.append(("Novo participante do Pix" in ev_a, "entrou no Pix sem evento"))
+        if "mudou de licença" in q:
+            checks.append(("Mudou de tipo de licença" in ev_a, "mudou de licença sem evento"))
+        for ok_c, msg in checks:
+            if not ok_c:
+                err.append((a["Nome"][:30], msg))
+    teste("G1 pontuação: scores 0-100, produto = maior score e cada afirmação do 'Porquê' "
+          "confere com a linha", not err, f"{len(err)}: {err[:3]}")
+
+    # G2 — o redutor esperado é calculado das COLUNAS da linha (segmento, sistema, líder,
+    #      porte e tipo da cooperativa): a pontuação não pode passar de 100 x fator e o
+    #      "Porquê" tem de declarar cada redutor (antes S2 e "não líder" não eram testados)
+    err = []
+    for a in ([] if suspensa else aut):
+        mx = max((a.get(f"Score {p}") or 0) for p in PRODS)
+        sis = a.get("Sistema cooperativo") or ""
+        singular = a["Classe da cooperativa"] == "Singular"
+        fator, rotulos = 1.0, []
+        if seg_de(a) == "S1":
+            fator, rotulos = fator * 0.2, rotulos + ["S1 (x0,2)"]
+        elif seg_de(a) == "S2":
+            fator, rotulos = fator * 0.5, rotulos + ["S2 (x0,5)"]
+        if (singular and sis and not sis.startswith("Nenhum")) or eh_entidade_de_sistema(a):
+            fator, rotulos = fator * 0.25, rotulos + ["(x0,25)"]
+        lider = str(a.get("CNPJ raiz do líder") or "")
+        if lider and lider != str(a["CNPJ raiz"] or ""):
+            fator, rotulos = fator * 0.5, rotulos + ["membro não líder de conglomerado (x0,5)"]
+        if a["Tipo de entidade (BCB)"] == "Cooperativa de Crédito" and singular:
+            atv = a["Ativo total (R$ mi)"]
+            if not isinstance(atv, (int, float)) or atv < 50:
+                fator, rotulos = fator * 0.6, rotulos + ["cooperativa pequena"]
+            if "Empregados" in str(a.get("Tipo da cooperativa") or ""):
+                fator, rotulos = fator * 0.8, rotulos + ["cooperativa de empregados"]
+        if mx > round(100 * fator):
+            err.append((a["Nome"][:30], f"pontuação {mx} > teto {round(100 * fator)} com redutores {rotulos}"))
+        q = str(a.get("Porquê") or "")
+        if mx > 0:
+            faltam = [r for r in rotulos if r not in q]
+            if faltam:
+                err.append((a["Nome"][:30], f"porquê não declara {faltam}"))
+            if not rotulos and "redutor:" in q:
+                err.append((a["Nome"][:30], "redutor declarado sem motivo nas colunas"))
+    teste("G2 redutores (S1, S2, sistema, não líder, cooperativa pequena/de empregados) "
+          "aplicados e declarados", not err, f"{len(err)}: {err[:3]}")
+
+    # G3 — Contas da semana: coerentes com a Autorizadas, evento em até 90 dias, ORDEM
+    #      (evento mais recente, depois pontuação) e nenhuma conta elegível melhor deixada de fora
+    contas_g = [c for c in le_aba(wb, "Contas da semana") if c.get("CNPJ raiz")] \
+        if "Contas da semana" in wb.sheetnames else None
+    if contas_g is None:
+        teste("G3 aba Contas da semana", False, "aba ausente")
+    elif suspensa:
+        teste("G13 pontuação suspensa por inteiro (nenhum score, nenhuma conta da semana)",
+              not contas_g and all(a.get("Pontuação") in (None, "") for a in aut),
+              f"{len(contas_g)} contas publicadas com a pontuação suspensa")
+    else:
+        err = []
+        chaves_ordem = []
+        for c in contas_g:
+            a = aut_por_cnpj.get(str(c["CNPJ raiz"]).zfill(8))
+            if not a:
+                err.append((c["Conta"][:30], "não está na aba Autorizadas"))
+                continue
+            if seg_de(a) in ("S1", "S2"):
+                err.append((c["Conta"][:30], f"segmento {seg_de(a)}"))
+            if eh_entidade_de_sistema(a):
+                err.append((c["Conta"][:30], "entidade de sistema cooperativo"))
+            if c["Pontuação"] != a["Pontuação"] or c["Produto sugerido"] != a["Produto mais aderente"]:
+                err.append((c["Conta"][:30], "pontuação/produto diferente da aba Autorizadas"))
+            if (c["Pontuação"] or 0) < 40:
+                err.append((c["Conta"][:30], f"pontuação {c['Pontuação']} < 40"))
+            datas = [data_ddmm(x) for x in _reg.findall(r"\((\d\d/\d\d)\)", str(c["Por que agora"] or ""))]
+            if not datas or any((data_planilha - d).days >= 90 for d in datas):
+                err.append((c["Conta"][:30], f"evento fora dos 90 dias: {c['Por que agora']}"))
+            chaves_ordem.append((max(datas) if datas else dt.date.min, c["Pontuação"] or 0))
+        if chaves_ordem != sorted(chaves_ordem, reverse=True):
+            err.append(("ordem", "não está por evento mais recente e depois pontuação"))
+        nas_contas = {str(c["CNPJ raiz"]).zfill(8) for c in contas_g}
+        elegiveis = []
+        for a in aut:
+            u = ult_evento(a)
+            if (a["CNPJ raiz"] and u and (data_planilha - u).days < 90
+                    and seg_de(a) not in ("S1", "S2") and not eh_entidade_de_sistema(a)
+                    and isinstance(a["Pontuação"], int) and a["Pontuação"] >= 40):
+                elegiveis.append(((u, a["Pontuação"]), str(a["CNPJ raiz"]).zfill(8), a["Nome"]))
+        corte = chaves_ordem[-1] if len(contas_g) >= 10 and chaves_ordem else (dt.date.min, -1)
+        esquecidas = [nome[:30] for k, c, nome in elegiveis if c not in nas_contas and k > corte]
+        if esquecidas:
+            err.append(("faltando", f"elegíveis melhores que a última da lista: {esquecidas[:3]}"))
+        teste(f"G3 Contas da semana ({len(contas_g)}): coerentes, em ordem, eventos em até 90 dias "
+              f"e nenhuma melhor de fora ({len(elegiveis)} elegíveis)", not err, f"{len(err)}: {err[:3]}")
+
+    # G4 — Série histórica: a última linha é esta execução e fecha com as abas; as contagens
+    #      do período batem com a aba Novidades (prova que o replay usa a MESMA lógica)
+    serie_g = le_aba(wb, "Série histórica") if "Série histórica" in wb.sheetnames else []
+    if not serie_g:
+        teste("G4 Série histórica", False, "aba ausente ou vazia")
+    else:
+        ult = serie_g[-1]
+        datas_s = [s["Execução"] for s in serie_g]
+        cont_nov = collections.Counter(n["Categoria"] for n in nov)
+        err = []
+        if ult["Execução"] != arq.stem[-10:]:
+            err.append(f"última execução {ult['Execução']} != planilha {arq.stem[-10:]}")
+        if ult["Autorizadas"] != len(aut):
+            err.append(f"autorizadas {ult['Autorizadas']} != {len(aut)}")
+        if ult["Fila de autorização"] != len(proc):
+            err.append(f"fila {ult['Fila de autorização']} != {len(proc)}")
+        if datas_s != sorted(set(datas_s)):
+            err.append("execuções fora de ordem ou repetidas")
+        for col, cats in (("Novas autorizadas no período",
+                           ("Nova autorizada", "Nova autorizada (já operava no Pix)")),
+                          ("Saíram do cadastro de autorizadas no período",
+                           ("Deixou de ser autorizada", "A confirmar: cadastro do BCB inconsistente")),
+                          ("Novos pedidos no período", ("Novo pedido em análise",))):
+            esperado = sum(cont_nov.get(cat, 0) for cat in cats)
+            if len(datas_s) > 1 and ult.get(col) != esperado:
+                err.append(f"{col}: série {ult.get(col)} != aba Novidades {esperado}")
+        teste(f"G4 Série histórica ({len(serie_g)} execuções) fecha com as abas e com a Novidades",
+              not err, str(err[:3]))
+
+    # G5 — sistema cooperativo: só em cooperativa/entidade de sistema; âncoras pelo nome
+    err = []
+    for a in aut:
+        s = a.get("Sistema cooperativo") or ""
+        tp = a["Tipo de entidade (BCB)"]
+        eh = tp == "Cooperativa de Crédito" or tp in TIPOS_SIS
+        if bool(s) != eh:
+            err.append((a["Nome"][:30], f"'{s}' para {tp}"))
+        palavras = _nn(str(a["Nome"])).split()
+        for marca, sis in (("SICOOB", "Sicoob"), ("SICREDI", "Sicredi"), ("CRESOL", "Cresol"),
+                           ("UNICRED", "Unicred"), ("AILOS", "Ailos")):
+            outras = [mm for mm in ("SICOOB", "SICREDI", "CRESOL", "UNICRED", "AILOS")
+                      if mm != marca and mm in palavras]
+            # com UMA marca no nome, a coluna tem de dizer esse sistema (antes "Nenhum"
+            # passava: a Sicoob Conexão, R$ 14 bi, iria de Pagamentos 8 para Core 70)
+            if eh and marca in palavras and not outras and s != sis:
+                err.append((a["Nome"][:30], f"nome diz {sis}, coluna diz {s}"))
+    singulares = [a for a in aut if a["Classe da cooperativa"] == "Singular"]
+    com_sis = sum(1 for a in singulares
+                  if a["Sistema cooperativo"] and not a["Sistema cooperativo"].startswith("Nenhum"))
+    if singulares and com_sis / len(singulares) < 0.65:       # medido 70,3% em 30/11/2026
+        err.append(f"só {com_sis} de {len(singulares)} singulares com sistema (esperado >= 65%)")
+    teste(f"G5 sistema cooperativo coerente ({com_sis} de {len(singulares)} singulares com sistema)",
+          not err, f"{len(err)}: {err[:3]}")
+
+    # G6 — "Via sistema X": só em singular do sistema X, e o sistema X tem de ter entidade
+    #      própria (central/confederação/banco) marcada "Sim" no Open Finance
+    sis_no_of = {a["Sistema cooperativo"] for a in aut
+                 if a["Open Finance"] == "Sim" and eh_entidade_de_sistema(a) and a["Sistema cooperativo"]}
+    err, n_via = [], 0
+    for a in aut:
+        v = str(a["Open Finance"] or "")
+        if v.startswith("Via sistema"):
+            n_via += 1
+            sis = v.replace("Via sistema", "").strip()
+            if a["Classe da cooperativa"] != "Singular":
+                err.append((a["Nome"][:30], "não é singular"))
+            if a["Sistema cooperativo"] != sis:
+                err.append((a["Nome"][:30], f"coluna sistema '{a['Sistema cooperativo']}' != {sis}"))
+            if sis not in sis_no_of:
+                err.append((a["Nome"][:30], f"{sis} sem entidade no diretório"))
+        if (a.get("OF papéis") or a.get("OF APIs-chave")) and a["Open Finance"] != "Sim":
+            err.append((a["Nome"][:30], "papéis/APIs no OF sem estar no diretório"))
+    teste(f"G6 Open Finance 'Via sistema' coerente ({n_via} singulares)", not err,
+          f"{len(err)}: {err[:3]}")
+
+    # G7 — indicadores do IF.data reverificados AO VIVO, linha a linha, no nível declarado
+    #      (código da instituição ou do conglomerado): pega troca de linha e de nível
+    def _rel(rel):
+        return fetch(f"{OLINDA}/IFDATA/versao/v1/odata/IfDataValores(AnoMes=@AnoMes,"
+                     f"TipoInstituicao=@TipoInstituicao,Relatorio=@Relatorio)",
+                     {"@AnoMes": anomes, "@TipoInstituicao": 1, "@Relatorio": f"'{rel}'",
+                      "$format": "json", "$top": 200000})["value"]
+
+    def _cod(v):
+        s = str(v or "")
+        return s.zfill(8) if s.isdigit() else s
+
+    def _rot(v):
+        return " ".join(str(v or "").split())
+    try:
+        cli_vivo = {_cod(r["CodInst"]): r["Saldo"] for r in _rel("10")
+                    if _rot(r.get("NomeColuna")) == "Quantidade de clientes com operações ativas"}
+        bas_vivo = {_cod(r["CodInst"]): r["Saldo"] for r in _rel("5")
+                    if _rot(r.get("NomeColuna")).startswith("Índice de Basileia")}
+        _anomes_atual = anomes
+        anomes = str(int(anomes) - 100)
+        cli_base = {_cod(r["CodInst"]): r["Saldo"] for r in _rel("10")
+                    if _rot(r.get("NomeColuna")) == "Quantidade de clientes com operações ativas"}
+        anomes = _anomes_atual
+        pj_vivo = collections.defaultdict(dict)
+        for r in _rel("14"):
+            pj_vivo[_cod(r["CodInst"])][_rot(r.get("NomeColuna"))] = r["Saldo"]
+    except (requests.RequestException, KeyError, ValueError) as e:
+        cli_vivo = bas_vivo = None
+        teste("G7 indicadores do IF.data == fonte ao vivo", False, f"fonte indisponível: {e}")
+    if cli_vivo is not None:
+        err, conferidos = [], 0
+        for a in aut:
+            nivel = str(a.get("Nível dos indicadores") or "")
+            tem = any(a.get(c) not in (None, "") for c in
+                      ("Clientes de crédito (qtd)", "Índice de Basileia (%)",
+                       "PJ micro e pequena (% da carteira PJ)"))
+            if tem and not nivel:
+                err.append((a["Nome"][:30], "indicador sem nível"))
+                continue
+            if not nivel:
+                continue
+            cod = (str(a["CNPJ raiz"]).zfill(8) if nivel.startswith("Instituição")
+                   else str(a["Conglomerado prudencial"] or ""))
+            cl = a.get("Clientes de crédito (qtd)")
+            if cl not in (None, ""):
+                conferidos += 1
+                if cli_vivo.get(cod) is None or int(cli_vivo[cod]) != cl:
+                    err.append((a["Nome"][:30], f"clientes {cl} vs fonte {cli_vivo.get(cod)} ({cod})"))
+            ba = a.get("Índice de Basileia (%)")
+            if ba not in (None, ""):
+                vivo = bas_vivo.get(cod)
+                if vivo is None or abs(round(vivo * 100, 2) - ba) > 0.011:
+                    err.append((a["Nome"][:30], f"Basileia {ba} vs fonte {vivo} ({cod})"))
+            yoy = a.get("Clientes de crédito YoY (%)")
+            if yoy not in (None, ""):
+                b0, b1 = cli_base.get(cod), cli_vivo.get(cod)
+                if not b0 or not b1 or abs(round((b1 / b0 - 1) * 100, 1) - yoy) > 0.051:
+                    err.append((a["Nome"][:30], f"clientes YoY {yoy} vs fonte {b0}->{b1} ({cod})"))
+            pj = a.get("PJ micro e pequena (% da carteira PJ)")
+            if pj not in (None, ""):
+                d = pj_vivo.get(cod) or {}
+                tot = d.get("Total da Carteira de Pessoa Jurídica")
+                if not tot or abs(round(((d.get("Micro") or 0) + (d.get("Pequena") or 0)) / tot * 100, 2) - pj) > 0.011:
+                    err.append((a["Nome"][:30], f"PJ micro+pequena {pj} vs fonte ({cod})"))
+        teste(f"G7 clientes de crédito (e YoY), PJ micro/pequena e Basileia == IF.data ao vivo, no nível declarado "
+              f"({conferidos} linhas conferidas)", not err, f"{len(err)}: {err[:3]}")
+
+    # G8 — modalidades de crédito: a nova está entre as atuais; só aparece para quem reporta
+    #      ao ranking de juros (bancos e financeiras — cooperativa ou IP seria linha trocada)
+    err = []
+    for a in aut:
+        atuais = {m.strip() for m in str(a.get("Modalidades de crédito (BCB)") or "").split(";") if m.strip()}
+        novas = {m.strip() for m in str(a.get("Modalidade de crédito nova (12 meses)") or "").split(";") if m.strip()}
+        if novas - atuais:
+            err.append((a["Nome"][:30], f"nova fora das atuais: {sorted(novas - atuais)[:1]}"))
+        if atuais and a["Tipo de entidade (BCB)"] in ("Cooperativa de Crédito", "Instituição de Pagamento"):
+            err.append((a["Nome"][:30], f"{a['Tipo de entidade (BCB)']} com modalidade de juros"))
+    # a fonte ao vivo: toda modalidade publicada para uma amostra de 25 instituições tem de
+    # existir para AQUELE CNPJ nas 3 semanas mais recentes do ranking (antes, deslocar a
+    # coluna 7 linhas entre bancos passava)
+    try:
+        import juros_modalidades as _jm
+
+        def _fj(url, params):
+            r = requests.get(url, params=params, timeout=300, headers=HEADERS)
+            r.raise_for_status()
+            return r.json()
+        # as MESMAS 2 semanas disjuntas que o gerador usa (as janelas do BCB são móveis)
+        periodos = _jm._periodos_publicados(_fj, hoje) or []
+        brutos_j = []
+        for ini_p, _fim in (_jm._cadeia_semanal(periodos, hoje, 2) or []):
+            linhas_p, _motivo = _jm._baixa_periodo(_fj, ini_p)
+            brutos_j += linhas_p or []
+        por_cnpj_j = collections.defaultdict(set)
+        for r in brutos_j:
+            por_cnpj_j[_jm.cnpj8_de(r.get("cnpj8"))].add(
+                _jm._sem_acento(_jm.rotulo_modalidade(r.get("Segmento"), r.get("Modalidade"))))
+        com_mod = [a for a in aut if a.get("Modalidades de crédito (BCB)")]
+        random.seed(arq.stem + "juros")
+        for a in random.sample(com_mod, min(25, len(com_mod))):
+            c = str(a["CNPJ raiz"]).zfill(8)
+            for mod in str(a["Modalidades de crédito (BCB)"]).split("; "):
+                if _jm._sem_acento(mod) not in por_cnpj_j.get(c, set()):
+                    err.append((a["Nome"][:30], f"'{mod[:40]}' não está na fonte para {c}"))
+        fonte_ok_j = bool(brutos_j)
+    except Exception as e:                                   # noqa: BLE001
+        fonte_ok_j = False
+        err.append(("fonte", f"ranking de juros indisponível: {e.__class__.__name__}"))
+    teste(f"G8 modalidades de crédito: nova ⊆ atuais, só quem reporta e amostra == ranking do "
+          f"BCB ao vivo{'' if fonte_ok_j else ' (fonte indisponível)'}", not err, f"{len(err)}: {err[:3]}")
+
+    # G12 — APIs-chave do Open Finance conferidas contra o diretório ao vivo (B3 já baixou):
+    #       cada API publicada na linha existe na organização daquele CNPJ
+    import openfinance_detalhe as _ofd
+    fam_por_rotulo = {v: k for k, v in _ofd.APIS_CHAVE.items()}
+    if of_live:
+        fam_vivo = collections.defaultdict(set)
+        for o in of_live:
+            raiz = _re.sub(r"\D", "", str(o.get("RegistrationId") or ""))[:8] or \
+                _re.sub(r"\D", "", str(o.get("RegistrationNumber") or ""))[:8]
+            for srv in o.get("AuthorisationServers") or []:
+                for res in srv.get("ApiResources") or []:
+                    fam_vivo[raiz.zfill(8) if raiz else ""].add(res.get("ApiFamilyType"))
+        err = []
+        n_apis = 0
+        for a in aut:
+            for rot in [x for x in str(a.get("OF APIs-chave") or "").split("; ") if x]:
+                n_apis += 1
+                fam = fam_por_rotulo.get(rot)
+                if fam not in fam_vivo.get(str(a["CNPJ raiz"]).zfill(8), set()):
+                    err.append((a["Nome"][:30], f"{rot[:40]} não está no diretório"))
+        teste(f"G12 APIs-chave do Open Finance == diretório ao vivo ({n_apis} APIs conferidas)",
+              not err, f"{len(err)}: {err[:3]}")
+    else:
+        teste("G12 APIs-chave do Open Finance == diretório ao vivo", False, "diretório indisponível agora")
+
+    # G9 — pedido de nova licença: existe na aba Em autorização e é OUTRA licença
+    proc_por_cnpj = collections.defaultdict(set)
+    for pr in proc:
+        if pr["CNPJ raiz"]:
+            proc_por_cnpj[str(pr["CNPJ raiz"]).zfill(8)].add(pr["Segmento pretendido"])
+    err = []
+    for a in aut:
+        ped = a.get("Pedido de nova licença em análise")
+        if not ped:
+            continue
+        c = str(a["CNPJ raiz"]).zfill(8)
+        if ped not in proc_por_cnpj.get(c, set()):
+            err.append((a["Nome"][:30], f"pedido '{ped}' não está na aba Em autorização"))
+        if _nn(ped) == _nn(a["Tipo de entidade (BCB)"]):
+            err.append((a["Nome"][:30], "pedido da mesma licença que já tem"))
+    teste("G9 'Pedido de nova licença' existe na fila e é outra licença", not err, str(err[:3]))
+
+    # G10 — eventos da janela ainda descrevem a conta hoje
+    err = []
+    for a in aut:
+        ev = str(a.get("Eventos recentes (180 d)") or "")
+        if "Novo participante do Pix" in ev and not a["Participa do Pix"]:
+            err.append((a["Nome"][:30], "entrou no Pix mas não participa"))
+        if ("Entrou no Open Finance" in ev or "Publicou API" in ev) and a["Open Finance"] != "Sim":
+            err.append((a["Nome"][:30], "evento de Open Finance sem estar no diretório"))
+        if "Novo pedido em análise" in ev and not a.get("Pedido de nova licença em análise"):
+            err.append((a["Nome"][:30], "evento de pedido sem pedido de nova licença"))
+        if "Começou a operar" in ev and a["Situação"] != "Autorizada em Atividade":
+            err.append((a["Nome"][:30], "começou a operar mas está sem atividade"))
+    teste("G10 eventos recentes coerentes com a situação atual da conta", not err, str(err[:3]))
+
+    # G11 — contratos das fontes: nenhum alarme grave nesta execução (alarme = mudança de
+    #       formato na fonte; investigar antes de usar a planilha)
+    graves = [l for l in leia if l.strip().startswith("- Contrato —")
+              and "novo normal" not in l and "não sabe tratar" not in l]
+    teste("G11 contratos das fontes sem alarme grave nesta execução", not graves,
+          f"{len(graves)}: {[g[:120] for g in graves[:2]]}")
 
     # ================= RESUMO =================
     total = len(RESULTADOS)

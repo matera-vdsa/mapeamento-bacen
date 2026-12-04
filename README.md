@@ -1,8 +1,9 @@
 # Radar BACEN
 
 Mapeamento de mercado do Banco Central para o time de Marketing Matera. Baixa dados
-abertos oficiais do BCB e gera, em ~30 segundos, um retrato completo do mercado
-financeiro brasileiro — e o que mudou desde a última execução.
+abertos oficiais do BCB e gera, em menos de 1 minuto, um retrato completo do mercado
+financeiro brasileiro, o que mudou desde a última execução e **por onde começar a
+prospecção** (pontuação por produto e "Contas da semana").
 
 > **Manual completo**: [`MANUAL - Radar BACEN.docx`](MANUAL%20-%20Radar%20BACEN.docx)
 > (uso, aba por aba, ajustes, problemas comuns).
@@ -12,9 +13,22 @@ financeiro brasileiro — e o que mudou desde a última execução.
 | Onde | O quê |
 |---|---|
 | raiz | `Atualizar mapeamento BACEN.exe`/`.bat` (execução), `config.json` (ajustes), `dashboard-bacen.html` (sempre o mais recente), manual e este README |
-| `relatorios/` | `mapeamento-bacen-<data>.xlsx` (15 abas) e `novidades-<data>.txt` (resumo pra colar no Teams) — um por dia de execução |
-| `codigo/` | o script gerador e a bateria de testes |
+| `relatorios/` | `mapeamento-bacen-<data>.xlsx` (17 abas) e `novidades-<data>.txt` (resumo de 2 minutos pra colar no Teams) — um por dia de execução |
+| `codigo/` | o gerador, os módulos de dados e a bateria de testes |
 | `historico/` | caches e estados internos do radar (não mexer) |
+
+### Módulos (`codigo/`)
+
+| Arquivo | O que faz |
+|---|---|
+| `atualizar_mapeamento_bacen.py` | gerador: coleta, cruzamentos, novidades, abas, dashboard e resumo |
+| `pontuacao.py` | pontuação 0-100 por produto Matera e a lista "Contas da semana" (heurística de marketing — pesos editáveis) |
+| `sistemas_coop.py` | sistema cooperativo de cada cooperativa (Sicoob, Sicredi, Cresol…) e Open Finance "via sistema" |
+| `ifdata_indicadores.py` | IF.data relatórios 10/14/5: clientes de crédito (e YoY), carteira PJ micro e pequena, Basileia |
+| `juros_modalidades.py` | modalidades de crédito em que cada instituição opera (ranking de taxas de juros) e as novas em 12 meses |
+| `openfinance_detalhe.py` | papéis e APIs-chave de cada organização no diretório do Open Finance |
+| `contratos.py` | contrato declarativo por fonte: detecta coluna renomeada, valor que some, campo que muda de formato |
+| `conglomerados_semente.py` | nomes de conglomerados para instalação nova (o BCB deixou de publicá-los) |
 
 ## Como rodar
 
@@ -23,23 +37,28 @@ python codigo/atualizar_mapeamento_bacen.py
 ```
 
 ou dois cliques em `Atualizar mapeamento BACEN.bat` (ou no `.exe`). Requisitos: Python 3.10+
-com `requests` e `openpyxl` (`pip install requests openpyxl`).
+com `requests` e `openpyxl` (`pip install requests openpyxl truststore`).
 
 - **Primeira execução**: ~5 min (baixa o histórico de segmentação desde 2018).
-- **Seguintes**: ~30 s (caches incrementais em `historico/`).
+- **Seguintes**: ~45 s (caches incrementais em `historico/`).
 - A execução é manual por decisão de projeto; todo o resto é automático.
 
 Para gerar o executável standalone (roda sem Python):
 
 ```
 pip install pyinstaller
-pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" codigo/atualizar_mapeamento_bacen.py
+pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" --paths codigo ^
+  --hidden-import conglomerados_semente --hidden-import truststore ^
+  --hidden-import pontuacao --hidden-import sistemas_coop --hidden-import ifdata_indicadores ^
+  --hidden-import juros_modalidades --hidden-import openfinance_detalhe --hidden-import contratos ^
+  codigo/atualizar_mapeamento_bacen.py
 ```
 
-Validação dos dados: `python codigo/testes_validacao.py` — 54 testes em 6 camadas
-(integridade, consistência entre abas, reverificação por amostra estratificada contra as
-APIs do BCB ao vivo, âncoras de mercado, caça a erros e cobertura das abas + pisos de
-preenchimento). Rode após qualquer mudança no gerador.
+Validação dos dados: `python codigo/testes_validacao.py` — 66 testes em 7 camadas
+(integridade, consistência entre abas, reverificação contra as APIs do BCB ao vivo, âncoras
+de mercado, caça a erros, cobertura das abas + pisos de preenchimento, e priorização —
+pontuação, contas da semana, série histórica e os indicadores novos reconferidos linha a
+linha no IF.data). Rode após qualquer mudança no gerador.
 
 ## Configuração — `config.json` na raiz
 
@@ -54,29 +73,41 @@ para voltar aos padrões.
 | `crescimento_maximo_plausivel_pct` | Acima disso o crescimento é tratado como reorganização societária e sai do ranking (padrão 300) |
 | `dias_defasagem_alerta` | Defasagem máxima aceitável da data-base de cada fonte, em dias, antes de virar aviso |
 
-Ajustes que continuam no código (`codigo/atualizar_mapeamento_bacen.py`): `FIT_MATERA`
-(heurística tipo → produtos), `MINIMOS` (piso absoluto por fonte),
-`PRIMEIRO_TRI_SEGMENTACAO` e `_ABREV`/`_UFS` (cruzamento por nome). Quem roda pelo `.exe`
-precisa reempacotar após mexer nesses.
+Ajustes que continuam no código: `FIT_MATERA` (heurística tipo → produtos), `MINIMOS` (piso
+absoluto por fonte), `PRIMEIRO_TRI_SEGMENTACAO`, `_ABREV`/`_UFS` (cruzamento por nome),
+`QUEBRAS_DE_METODO`/`NOTAS_DE_METODO` (quando o próprio radar mudou a leitura de uma fonte),
+os pesos de `pontuacao.py`, os tokens de `sistemas_coop.py`, `APIS_CHAVE` e
+`MODALIDADES_DESTAQUE`. Quem roda pelo `.exe` precisa reempacotar após mexer nesses.
 
 ## Proteções contra dado errado
 
 - **Join de CNPJ**: `cnpj8_de()` nunca converte vazio em `00000000` (que é o CNPJ raiz real
   do Banco do Brasil) — a armadilha que já causou 35 instituições marcadas erradas.
-- **Sanidade por fonte**: piso absoluto **e** queda relativa à última execução sadia
-  (`historico/volumes-fontes.json`); fonte degradada suspende as colunas e comparações dela.
+- **Sanidade por fonte, em duas camadas**: volume (piso absoluto **e** queda relativa à última
+  execução sadia, em `historico/volumes-fontes.json`) e **contrato** (`contratos.py`: campo que
+  some, segmento S1/S2 que desaparece, coluna do IF.data renomeada). Fonte com problema
+  suspende as comparações dela e vira aviso no Leia-me.
 - **Diff protegido**: cada seção das Novidades só é comparada quando a fonte estava sadia nas
   **duas** execuções — o estado guarda `fontes_ok`, então falha de rede não envenena a semana seguinte.
-- **Cache com revalidação**: os 2 trimestres mais recentes do IF.data são sempre rebaixados,
-  porque o BCB revisa o cadastro por semanas depois de publicar.
+- **Eventos em janela fixa**: a pontuação e as "Contas da semana" usam os eventos dos últimos
+  90/180 dias, recalculados com a MESMA lógica das Novidades sobre todas as execuções gravadas,
+  com as mudanças de método do próprio radar neutralizadas.
+- **Pontuação suspensa sem IF.data**: sem segmento, conglomerado e porte, os redutores de
+  S1/S2 e de "não líder" deixariam de valer. Nesse caso pontuação e Contas da semana saem
+  vazias, com o motivo declarado na planilha, no resumo e no dashboard (aconteceu de 30/11 a
+  pelo menos 04/12/2026: a API do IF.data devolvia HTTP 500 em todo trimestre).
+- **Indicador de grupo identificado**: clientes de crédito e Basileia publicados no nível do
+  conglomerado vêm marcados na coluna "Nível dos indicadores".
+- **Cache com revalidação**: o histórico do IF.data se revalida por inteiro a cada 30 dias e
+  ao detectar divergência com a fonte.
 - **Defasagem visível**: a idade de cada data-base sai no Leia-me e vira aviso quando passa do limite.
 
 ## Fontes (todas públicas, licença ODbL)
 
-BcBase v2, IF.data (cadastro + relatório Resumo), Processos de Autorização,
-Instituições em Funcionamento, Pix Dados Abertos, CSV de participantes do SPI e
-página de segmentação — via APIs Olinda/site BCB — e o diretório oficial do
-Open Finance Brasil. Detalhe de endpoints e formatos nos comentários do script.
+BcBase v2, IF.data (cadastro + relatórios Resumo, 10, 14 e 5), Processos de Autorização,
+Instituições em Funcionamento, Pix Dados Abertos, CSV de participantes do SPI, taxas de
+juros por modalidade e página de segmentação — via APIs Olinda/site BCB — e o diretório
+oficial do Open Finance Brasil. Detalhe de endpoints e formatos nos comentários dos módulos.
 
 ## Notas
 
@@ -84,4 +115,6 @@ Open Finance Brasil. Detalhe de endpoints e formatos nos comentários do script.
   **não são versionados** (ver `.gitignore`) — este repo guarda a ferramenta, não os dados.
 - O S1–S5 aparece em duas colunas de propósito (enquadramento individual da lista
   oficial × visão de conglomerado do IF.data) — ver seção 5 do manual antes de usar.
+- Pontuação, "Fit Matera" e "Contas da semana" são heurística de marketing, não dado do BCB.
+  Os pesos não são calibrados com a carteira de clientes da Matera (decisão de projeto).
 - Dados declaratórios das instituições ao BCB; citar fonte e data-base em conteúdo público.

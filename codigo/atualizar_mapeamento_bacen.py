@@ -39,6 +39,15 @@ from pathlib import Path
 
 import requests
 
+# Módulos do próprio radar (mesma pasta). Import estático de propósito: o PyInstaller
+# só embute no .exe o que enxerga como import.
+import contratos
+import ifdata_indicadores
+import juros_modalidades
+import openfinance_detalhe
+import pontuacao
+import sistemas_coop
+
 # O console do Windows (cp1252/cp850) não sabe imprimir todo caractere. Sem isto, um aviso
 # com "→" num ramo raro — ou um texto digitado pela pessoa no config.json — derrubava a
 # execução inteira com UnicodeEncodeError, sem gerar planilha. Caractere impossível vira "?".
@@ -256,6 +265,7 @@ MINIMOS = {
     "entidades": 4000, "ifdata": 4000, "seg_oficial": 1000, "processos": 50,
     "contatos": 1000, "pix": 500, "valores": 10000, "openfinance": 50, "chaves": 300,
     "ativas": 1500,   # autorizadas após o filtro de situação (hoje ~1775)
+    "cooperativas": 2000,   # cadastro de cooperativas (BcBase), ~2.366 em 30/11/2026
 }
 AVISOS = []
 
@@ -313,6 +323,8 @@ def odata_simples(servico, recurso, top=200000):
 
 
 SAUDE = {}                     # nome_fonte -> True/False desta execução
+ACEITOS = set()                # fontes cujo novo patamar foi aceito NESTA execução
+BRUTOS = {}                    # nome_fonte -> linhas cruas, para os contratos das fontes
 PENDENTES = {}                 # nome_fonte -> volume novo aguardando confirmação
 
 
@@ -368,6 +380,10 @@ def checa(nome_fonte, rows, rotulo):
                 aviso(f"{rotulo}: a fonte mudou de patamar — {anterior} → {n} registros, "
                       f"confirmado em duas execuções seguidas. Aceito como o novo normal; as "
                       f"comparações desta fonte voltam na próxima execução.")
+                # a execução que ACEITA continua sem comparar: rodando de novo no mesmo dia,
+                # a base de comparação seria a da semana anterior, que nunca viu o patamar novo
+                ACEITOS.add(nome_fonte)
+                saudavel = False
             else:
                 PENDENTES[nome_fonte] = n
                 aviso(f"{rotulo}: {n} registros contra {anterior} na última execução sadia "
@@ -462,7 +478,8 @@ def coleta_cooperativas(hoje):
     rows = odata("BcBase/versao/v2", "Cooperativas", "dataBase",
                  hoje.strftime("%m-%d-%Y")) or []
     print(f"  Cooperativas: {len(rows)}")
-    return rows
+    # sem esta checagem, fonte vazia apagava classe/tipo de todas as cooperativas em silêncio
+    return checa("cooperativas", rows, "Cadastro de cooperativas (BcBase)")
 
 
 def _quarters_desde(inicio, hoje):
@@ -500,17 +517,26 @@ def coleta_ifdata(hoje):
                       f"anterior nesta execução.")
             return checa("ifdata", rows, "IF.data cadastro"), anomes
     aviso("IF.data indisponível — sem segmento do conglomerado nesta execução.")
+    SAUDE["ifdata"] = False
     return [], "indisponível"
 
 
-def coleta_valores(anomes):
+def coleta_valores(anomes, principal=True):
+    """`principal=False` é o trimestre-base do YoY: não passa pelo checa() (senão
+    sobrescreveria a saúde do trimestre corrente) e, se vier parcial, é descartado —
+    o cache guardaria a resposta parcial para sempre."""
     if anomes == "indisponível":
         return {}
     url = (f"{OLINDA}/IFDATA/versao/v1/odata/IfDataValores("
            f"AnoMes=@AnoMes,TipoInstituicao=@TipoInstituicao,Relatorio=@Relatorio)")
     data = fetch_json(url, {"@AnoMes": anomes, "@TipoInstituicao": 3,
                             "@Relatorio": "'1'", "$format": "json", "$top": 200000})
-    rows = checa("valores", data["value"] if data else [], "IF.data valores (Resumo)")
+    bruto = data["value"] if data else []
+    if principal:
+        BRUTOS["valores"] = bruto
+        rows = checa("valores", bruto, "IF.data valores (Resumo)")
+    else:
+        rows = bruto if len(bruto) >= MINIMOS["valores"] else []
     por_inst = {}
     for r in rows:
         cod = str(r.get("CodInst") or "")
@@ -543,7 +569,7 @@ def coleta_crescimento(db_ifdata, valores_atuais):
     # `not cache.get(...)` e não `not in`: um trimestre que ficou vazio por falha de rede
     # seria tratado como "já baixado" e apagaria as colunas de YoY para sempre.
     if not cache.get(anomes_yoy):
-        novo = slim(coleta_valores(anomes_yoy))
+        novo = slim(coleta_valores(anomes_yoy, principal=False))
         if novo:
             cache[anomes_yoy] = novo
         else:
@@ -816,6 +842,9 @@ def coleta_processos(hoje):
         if mes == 0:
             mes, ano = 12, ano - 1
     aviso("Processos de autorização indisponíveis nesta execução.")
+    # sem isto a fonte fora do ar contava como sadia: 288 pedidos "saíam" da fila e
+    # voltavam como "novos" na execução seguinte
+    SAUDE["processos"] = False
     return [], "indisponível"
 
 
@@ -826,14 +855,16 @@ def situacao_processo(numero_pe):
 
 
 def coleta_contatos():
-    contatos = {}
+    contatos, brutos = {}, []
     for recurso in ("SedesBancoComMultCE", "SedesCooperativas",
                     "SedesSociedades", "SedesConsorcios"):
         for r in odata_simples("Instituicoes_em_funcionamento/versao/v1", recurso) or []:
+            brutos.append(dict(r, _recurso=recurso))
             bruto = str(r.get("CNPJ") or "").strip()
             if bruto.isdigit():  # "00000000" é válido (Banco do Brasil)
                 contatos[bruto.zfill(8)] = {"site": (r.get("SITIO_NA_INTERNET") or "").strip(),
                                             "email": (r.get("E_MAIL") or "").strip()}
+    BRUTOS["contatos"] = brutos
     checa("contatos", list(contatos), "Contatos (site/e-mail)")
     print(f"  Contatos (site/e-mail): {len(contatos)} CNPJs")
     return contatos
@@ -853,6 +884,7 @@ def coleta_pix(hoje):
             print(f"  Participantes do Pix: {len(rows)} (CSV de {d.strftime('%d/%m/%Y')})")
             return checa("pix", rows, "Participantes do Pix"), d.strftime("%d/%m/%Y")
     aviso("Lista de participantes do Pix indisponível nesta execução.")
+    SAUDE["pix"] = False     # senão 844 "Saiu do Pix" agora e 844 "Novo participante" depois
     return [], "indisponível"
 
 
@@ -865,6 +897,7 @@ def coleta_chaves_pix(hoje):
                           tentativas=1, timeout=120)
         rows = data["value"] if data else None
         if rows:
+            BRUTOS["chaves"] = rows
             por_ispb = {}
             for r in rows:
                 ispb = str(r.get("ISPB") or "").zfill(8)
@@ -873,6 +906,7 @@ def coleta_chaves_pix(hoje):
             print(f"  Chaves Pix: {len(por_ispb)} participantes (snapshot {d})")
             return por_ispb, d
     aviso("Estatística de chaves Pix indisponível nesta execução.")
+    SAUDE["chaves"] = False
     return {}, "indisponível"
 
 
@@ -883,6 +917,88 @@ def coleta_openfinance():
                  "Participantes do Open Finance")
     print(f"  Open Finance: {len(rows)} organizações no diretório")
     return rows
+
+
+def coleta_indicadores_ifdata(db_ifdata):
+    """Relatórios 10, 14 e 5 do IF.data (clientes de crédito, carteira PJ por porte do
+    tomador, Basileia) do trimestre corrente e do mesmo trimestre um ano antes (YoY)."""
+    if db_ifdata == "indisponível":
+        SAUDE["indicadores"] = False
+        return {}, {}
+    rotulos = {"10": "clientes de crédito", "14": "carteira PJ por porte", "5": "Índice de Basileia"}
+    diag, diag_ant = {}, {}
+    atual = ifdata_indicadores.coleta_indicadores(db_ifdata, fetch_json, diag)
+    base = str(int(db_ifdata) - 100)
+    ano_ant = ifdata_indicadores.coleta_indicadores(base, fetch_json, diag_ant)
+    falhou = False
+    for rel, rot in rotulos.items():
+        d = diag.get(rel) or {}
+        if not d.get("ok"):
+            falhou = True
+            aviso(f"IF.data relatório {rel} ({rot}), data-base {db_ifdata}: "
+                  f"{d.get('erro') or 'não veio'} — a coluna correspondente sai vazia nesta "
+                  f"execução.")
+    if not (diag_ant.get("10") or {}).get("ok"):
+        aviso(f"IF.data relatório 10 da data-base {base} não veio — 'Clientes de crédito YoY' "
+              f"sai vazio nesta execução.")
+    desc = diag.get("descartes") or {}
+    if desc.get("basileia_nao_confere"):
+        aviso(f"IF.data: {desc['basileia_nao_confere']} Índice(s) de Basileia não conferem com "
+              f"PR/RWA e saíram vazios — o BCB pode ter mudado a unidade da coluna.")
+    SAUDE["indicadores"] = bool(atual) and not falhou
+    print(f"  IF.data indicadores (rel. 10/14/5): {len(atual)} códigos ({db_ifdata}), "
+          f"{len(ano_ant)} na base do YoY ({base})")
+    return atual, ano_ant
+
+
+def coleta_juros(hoje):
+    """Modalidades de crédito em que cada instituição concedeu operação (ranking semanal de
+    taxas de juros do BCB) e as que são novas contra a mesma época do ano anterior."""
+    atuais, novas, info = juros_modalidades.coleta_modalidades(hoje, fetch_json)
+    if info.get("erro"):
+        aviso(f"Taxas de juros por modalidade (BCB): {info['erro']} — as colunas de "
+              f"modalidade de crédito saem vazias e o evento 'Entrou em modalidade de crédito "
+              f"nova' fica suspenso nesta execução.")
+        SAUDE["juros"] = False
+        return {}, {}, info
+    for a in info.get("avisos") or []:
+        aviso(f"Taxas de juros por modalidade: {a}")
+    SAUDE["juros"] = True
+    print(f"  Modalidades de crédito (taxas de juros): {info.get('instituicoes_atuais', len(atuais))} "
+          f"instituições, {info.get('pares_novos', 0)} modalidade(s) nova(s) em "
+          f"{info.get('instituicoes_com_novas', len(novas))}")
+    return atuais, novas, info
+
+
+def verifica_contratos(brutos):
+    """Contrato declarativo por fonte (contratos.py): pega a mudança de FORMATO que a
+    contagem de volume não pega — coluna renomeada, segmento que some, campo que deixa de
+    vir. Problema grave suspende as comparações da fonte, como faz o checa()."""
+    perfis_ant = VOLUMES_ANTERIORES.get("_perfis") or {}
+    perfis = {}
+    for fonte, rows in brutos.items():
+        if not rows:            # fonte vazia: o checa() dela já avisou; a referência sadia fica
+            if fonte in perfis_ant:
+                perfis[fonte] = perfis_ant[fonte]
+            continue
+        try:
+            avisos_c, perfil = contratos.verifica_contrato(fonte, rows, perfis_ant.get(fonte))
+        except Exception as e:                      # noqa: BLE001 - nunca derruba a planilha
+            aviso(f"Contrato da fonte '{fonte}' não pôde ser verificado "
+                  f"({e.__class__.__name__}) — avise quem mantém o radar.")
+            if fonte in perfis_ant:
+                perfis[fonte] = perfis_ant[fonte]
+            continue
+        perfis[fonte] = perfil
+        for a in avisos_c:
+            aviso(f"Contrato — {a}")
+        # valor novo num domínio é informativo. "Novo normal" também suspende a comparação
+        # NESTA execução (a base de comparação pode nunca ter visto o formato novo — caso de
+        # rodar duas vezes no mesmo dia); o resto significa coluna vazia ou errada
+        if any("não sabe tratar" not in a for a in avisos_c):
+            for f in {"entidades": ("entidades", "ativas")}.get(fonte, (fonte,)):
+                SAUDE[f] = False
+    return perfis
 
 
 def descobre_guid_segmentacao():
@@ -1211,6 +1327,7 @@ def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
             "Tipo de entidade (BCB)": tipo,
             "Classe da cooperativa": coop.get("classe", ""),
             "Categoria da cooperativa": coop.get("categoria", ""),
+            "Tipo da cooperativa": coop.get("tipo", ""),
             "Situação": e.get("descricaoTipoSituacaoPessoaJuridica") or "",
             "Segmento individual (lista oficial)": mapa_oficial.get(cnpj8, ""),
             "Segmento do conglomerado (IF.data)": sr,
@@ -1239,6 +1356,162 @@ def monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
         })
     linhas.sort(key=lambda x: (x["Segmento do conglomerado (IF.data)"] or "ZZ", x["Nome"]))
     return linhas
+
+
+def _insere_apos(linha, ancora, novos):
+    """Devolve a linha com `novos` logo depois da coluna `ancora` (a ordem das colunas
+    da planilha é a ordem das chaves)."""
+    out = {}
+    for k, v in linha.items():
+        out[k] = v
+        if k == ancora:
+            out.update(novos)
+    if ancora not in linha:
+        out.update(novos)
+    return out
+
+
+ROTULO_OF_VIA_SISTEMA = "Via sistema"
+
+
+def pedidos_de_nova_licenca(processos, tipo_por_cnpj):
+    """{cnpj8: segmento pretendido} dos pedidos em aberto de instituições JÁ autorizadas
+    para uma licença DIFERENTE da que têm. Pedido para o mesmo tipo (5 em 30/11/2026, IPs
+    já autorizadas com o processo ainda aberto) não é licença nova e fica de fora."""
+    out = {}
+    for p in processos:
+        c = cnpj8_de(p.get("CNPJInteressado"))
+        seg = (p.get("SegmentoPretendido") or "").strip()
+        if (c and seg and c in tipo_por_cnpj and not _eh_pessoa_fisica(p)
+                and _normaliza_nome(seg) != _normaliza_nome(tipo_por_cnpj[c])):
+            out[c] = seg
+    return out
+
+
+def enriquece_autorizadas(linhas, *, of_cnpjs, of_det, indicadores, juros_atuais,
+                          juros_novas, pedidos_licenca, juros_ok=True):
+    """Colunas que vêm dos módulos novos. Devolve (linhas, sistema_por_cnpj)."""
+    entidades_sis = sistemas_coop.entidades_de_sistema(linhas)
+    sistema_por_cnpj = {}
+    out = []
+    for l in linhas:
+        c = l["CNPJ raiz"]
+        tipo = l["Tipo de entidade (BCB)"]
+        # sistema cooperativo: só para cooperativa e entidade de sistema (a função não
+        # confere o tipo, e "SICOOB DISTRIBUIDORA" não é cooperativa)
+        if tipo == "Cooperativa de Crédito" or tipo in sistemas_coop.TIPOS_ENTIDADE_SISTEMA:
+            s = sistemas_coop.sistema_cooperativo(l["Nome"], l["Nome fantasia"], l["Sigla"],
+                                                  l["Site"], l["E-mail"])
+            if c:
+                sistema_por_cnpj[c] = s
+            rotulo_sis = s or sistemas_coop.ROTULO_SEM_SISTEMA
+        else:
+            s, rotulo_sis = "", ""
+        l = _insere_apos(l, "Categoria da cooperativa", {"Sistema cooperativo": rotulo_sis})
+
+        # Open Finance: a singular de sistema entra pelo servidor da confederação/central
+        if (not l["Open Finance"] and s and tipo == "Cooperativa de Crédito"
+                and l["Classe da cooperativa"] == "Singular"):
+            l["Open Finance"] = sistemas_coop.open_finance_via_sistema(s, entidades_sis, of_cnpjs)
+        det = of_det.get(c) or {}
+        l = _insere_apos(l, "Open Finance", {
+            "OF papéis": ", ".join(det.get("papeis") or []),
+            "OF APIs-chave": "; ".join(det.get("apis_chave") or []),
+        })
+
+        ind = indicadores.get(c) or {}
+        nivel = ind.get("nivel", "")
+        if nivel == ifdata_indicadores.NIVEL_CONGLOMERADO:
+            m = ind.get("membros_conglomerado")
+            if isinstance(m, int):
+                nivel += (f" ({m} membros no IF.data)" if m > 1
+                          else " (só esta instituição no IF.data)")
+        if ind.get("verificar"):
+            nivel += " · clientes YoY acima de 500%: conferir (pode ser reorganização do grupo)"
+        l = _insere_apos(l, "Lucro líquido (R$ mi)", {
+            "Clientes de crédito (qtd)": ind.get("clientes", ""),
+            "Clientes de crédito YoY (%)": ind.get("clientes_yoy_pct", ""),
+            "PJ micro e pequena (% da carteira PJ)": ind.get("pj_micro_pequena_pct", ""),
+            "Índice de Basileia (%)": ind.get("basileia_pct", ""),
+            "Nível dos indicadores": nivel,
+            "Modalidades de crédito (BCB)": "; ".join(sorted(juros_atuais.get(c) or [])),
+            "Modalidade de crédito nova (12 meses)": "; ".join(sorted(juros_novas.get(c) or [])),
+        })
+        l = _insere_apos(l, "Situação", {
+            "Pedido de nova licença em análise": pedidos_licenca.get(c, "")})
+        out.append(l)
+    return out, sistema_por_cnpj
+
+
+def _evento_vale(e, linha, pedidos_licenca):
+    """Evento da janela que ainda descreve a conta HOJE. Sem isto, quem entrou no Pix e
+    saiu depois continuaria pontuando como 'entrou no Pix'."""
+    cat = e["categoria"]
+    if cat == "Novo participante do Pix":
+        return bool(linha.get("Participa do Pix"))
+    if cat in ("Entrou no Open Finance", "Publicou API no Open Finance"):
+        return linha.get("Open Finance") == "Sim"
+    if cat == "Novo pedido em análise":
+        return linha.get("CNPJ raiz") in pedidos_licenca
+    if cat == "Começou a operar":
+        return linha.get("Situação") == "Autorizada em Atividade"
+    return True
+
+
+def pontua_autorizadas(linhas, *, janela, pedidos_licenca, migracoes, pix_map, juros_novas, hoje,
+                       pix_ok=True, teto_crescimento=300, suspensa=""):
+    """Pontuação 0-100 por produto + colunas de priorização. Devolve
+    (linhas, scores_por_cnpj, eventos_por_cnpj)."""
+    from collections import Counter
+    lideres = Counter(l["CNPJ raiz do líder"] for l in linhas if l["CNPJ raiz do líder"])
+    corte = (hoje - dt.timedelta(days=365)).strftime("%Y-%m")
+    ordem = pontuacao.ORDEM_SEGMENTO
+    subiu, vistos = {}, set()
+    for m in migracoes:                          # mais recente primeiro
+        c = m.get("CNPJ raiz")
+        if not c or c in vistos or m.get("Trimestre", "") < corte:
+            continue
+        vistos.add(c)        # só a migração MAIS RECENTE vale: rebaixamento depois anula a subida
+        if ordem.get(m.get("Para"), 9) < ordem.get(m.get("De"), 0):
+            subiu[c] = f"{m['De']}->{m['Para']} em {m['Trimestre']}"
+    scores, eventos_por_cnpj, out = {}, {}, []
+    for l in linhas:
+        c = l["CNPJ raiz"]
+        evs = [e for e in janela.get(c, []) if _evento_vale(e, l, pedidos_licenca)] if c else []
+        if evs:
+            eventos_por_cnpj[c] = evs
+        ctx = pontuacao.contexto_da_linha(
+            l, eventos=evs, membros_do_grupo=lideres.get(c, 0) if c else 0,
+            subiu_segmento=subiu.get(c, ""),
+            pix_tipo=TIPO_PIX.get((pix_map.get(c) or {}).get("tipoParticipanteSpi"), ""),
+            modalidades_novas=juros_novas.get(c), pedido_nova_licenca=pedidos_licenca.get(c, ""),
+            pix_ok=pix_ok, teto_crescimento=teto_crescimento)
+        if suspensa:
+            # sem segmento, conglomerado e porte, os redutores de S1/S2 e de "não líder"
+            # somem: em 30/11/2026 (IF.data com HTTP 500) a Getnet, S1 do Santander, entrava
+            # nas Contas da semana. Melhor nenhuma pontuação que pontuação errada.
+            l = _insere_apos(l, "Fit Matera (heurística)", {
+                "Produto mais aderente": "", "Pontuação": "",
+                "Porquê": f"pontuação suspensa nesta execução: {suspensa}",
+                "Eventos recentes (180 d)": texto_eventos(evs)})
+            for p in pontuacao.PRODUTOS:
+                l[f"Score {p}"] = ""
+            out.append(l)
+            continue
+        sc = pontuacao.pontua(l, ctx)
+        if c:
+            scores[c] = sc
+        produto, pts, porque = pontuacao.melhor_produto(sc)
+        l = _insere_apos(l, "Fit Matera (heurística)", {
+            "Produto mais aderente": produto,
+            "Pontuação": pts if produto else "",
+            "Porquê": porque,
+            "Eventos recentes (180 d)": texto_eventos(evs),
+        })
+        for p in pontuacao.PRODUTOS:
+            l[f"Score {p}"] = sc[p][0]
+        out.append(l)
+    return out, scores, eventos_por_cnpj
 
 
 _TOKENS_PJ = {
@@ -1321,16 +1594,21 @@ def monta_pix(pix_rows, cnpj8_autorizadas, chaves):
     return linhas
 
 
-def monta_openfinance(of_rows, cnpj8_autorizadas):
+def monta_openfinance(of_rows, cnpj8_autorizadas, of_det=None):
+    of_det = of_det or {}
     linhas = []
     for r in of_rows:
         cnpj8 = cnpj8_de(r.get("RegistrationId"), r.get("RegistrationNumber"))
+        det = of_det.get(cnpj8) or {}
         linhas.append({
             "CNPJ": fmt_cnpj14(r.get("RegistrationNumber")),
             "CNPJ raiz": cnpj8,
             "Organização": r.get("OrganisationName") or "",
             "Status no diretório": r.get("Status") or "",
             "Autorizada BCB?": "Sim" if cnpj8 in cnpj8_autorizadas else "Não localizada no cadastro",
+            "Papéis (diretório)": ", ".join(det.get("papeis") or []),
+            "APIs-chave publicadas": "; ".join(det.get("apis_chave") or []),
+            "Famílias de API ativas (qtd)": len(det.get("familias") or []) if det else "",
         })
     linhas.sort(key=lambda x: x["Organização"])
     return linhas
@@ -1576,6 +1854,14 @@ def monta_visao_geral(autorizadas, proc, pix_linhas, of_linhas, regimes,
                 inicio_ano[ano] = inicio_ano.get(ano, 0) + 1
     bloco("Início de atividade por ano (últimos 8 anos, IF.data)",
           sorted(inicio_ano.items()))
+
+    if autorizadas and "Produto mais aderente" in autorizadas[0]:
+        prior = {}
+        for a in autorizadas:
+            if isinstance(a.get("Pontuação"), int) and a["Pontuação"] >= 55:
+                prior[a["Produto mais aderente"]] = prior.get(a["Produto mais aderente"], 0) + 1
+        bloco("Contas com pontuação >= 55, pelo produto mais aderente (heurística)",
+              sorted(prior.items(), key=lambda x: -x[1]))
     return v
 
 
@@ -1639,8 +1925,12 @@ def carrega_estado_anterior(hoje):
         return None
 
 
-def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
-    """Devolve (linhas da aba, processos encerrados desde a execução anterior)."""
+def monta_novidades(estado, anterior, entidades, fontes_ok, hoje, avisos=None,
+                    ja_autorizadas=None):
+    """Devolve (linhas da aba, processos encerrados desde a execução anterior).
+    `ja_autorizadas`: chaves que constaram como autorizadas em QUALQUER execução anterior —
+    quem volta ao cadastro não é "Nova autorizada".
+    `avisos`: os avisos desta execução (padrão: AVISOS). O replay do histórico passa []."""
     if anterior is None:
         return [{"Categoria": "Primeira execução",
                  "Item": "Sem base de comparação", "CNPJ raiz": "",
@@ -1680,7 +1970,7 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
                        "Item": f"data-base mudou: {anterior.get('db_seg_oficial')} → "
                                f"{estado['db_seg_oficial']}",
                        "Detalhe": "O BCB republicou a lista S1-S5 — confira mudanças de segmento abaixo."})
-    for m in AVISOS:
+    for m in (AVISOS if avisos is None else avisos):
         linhas.append({"Categoria": "Fonte com problema", "Item": m, "Detalhe": ""})
 
     def ev(categoria, item, detalhe="", cnpj=""):
@@ -1750,6 +2040,9 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
     if compara_aut:
         situacao_hoje = {cnpj8_de(e.get("codigoCNPJ8"), e.get("codigoCNPJ14")):
                          e.get("descricaoTipoSituacaoPessoaJuridica") or "?" for e in entidades}
+        # no replay do histórico não há cadastro: vale a situação gravada no próprio estado
+        for c, s in (estado.get("situacao_saidas") or {}).items():
+            situacao_hoje.setdefault(c, s)
         for c in sorted(set(atu) - set(ant)):
             v = atu[c]
             pe = pedido_aprovado.get(c)
@@ -1763,10 +2056,29 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
                     and "Pagamento" not in v.get("tipo", "")):
                 meses = (hoje.year * 12 + hoje.month) - ((inicio // 100) * 12 + inicio % 100)
                 ja_atuava = meses > 12
-            if ja_atuava:
+            if c in (ja_autorizadas or ()):
+                # some e volta: o BCB tira do cadastro por "falta de integridade" e repõe
+                ev("Voltou ao cadastro de autorizadas", v["nome"],
+                   f"{v.get('tipo', '')} — já constava como autorizada numa execução anterior "
+                   f"do radar; costuma ser correção do cadastro do BCB, não licença nova", c)
+            elif ja_atuava:
                 ev("Entrou no cadastro de autorizadas (já atuava)", v["nome"],
                    f"{v.get('tipo', '')} — atividade desde {inicio % 100:02d}/{inicio // 100} "
                    f"segundo o IF.data; não é licença nova", c)
+            elif c in pix_ant:
+                # IP que operava abaixo do teto e se regularizou: a licença é nova, a operação
+                # não (Atlas Brasil ARQ operava Pix desde 2023, com 382 mil chaves)
+                ev("Nova autorizada (já operava no Pix)", v["nome"],
+                   f"{v.get('tipo', '')} — já participava do Pix antes da autorização: "
+                   f"regularização de licença, não operação nova"
+                   + (f"; pedido PE {pe} aprovado" if pe else ""), c)
+            elif not fontes_ok.get("ifdata", True) and "Pagamento" not in v.get("tipo", "") and not pe:
+                # sem o IF.data não dá para saber se já atuava (é ele que traz o início de
+                # atividade): as confederações Sicoob e Sicredi voltavam a sair como "Nova
+                # autorizada". Fica fora da janela e da pontuação; nada é afirmado.
+                ev("Nova autorizada (a confirmar)", v["nome"],
+                   f"{v.get('tipo', '')} — não foi possível conferir se já atuava antes: o IF.data "
+                   f"estava indisponível nesta execução", c)
             else:
                 ev("Nova autorizada", v["nome"],
                    v.get("tipo", "") + (f" — pedido PE {pe} aprovado (estava na fila de "
@@ -1787,7 +2099,10 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
         # porque indicam movimento estratégico (upgrade de licença, início de operação)
         for c in sorted(set(atu) & set(ant)):
             de_tipo, para_tipo = ant[c].get("tipo", ""), atu[c].get("tipo", "")
-            mudou_licenca = bool(de_tipo and para_tipo and de_tipo != para_tipo)
+            # "Falta de integridade referencial na fonte" no lugar do tipo é falha do cadastro
+            # do BCB (TAG, SPC Grafeno em 30/11/2026); a correção não é troca de licença
+            mudou_licenca = bool(de_tipo and para_tipo and de_tipo != para_tipo
+                                 and "integridade" not in de_tipo + para_tipo)
             if mudou_licenca:
                 fit = fit_matera(para_tipo)
                 ev("Mudou de tipo de licença", atu[c]["nome"],
@@ -1870,6 +2185,28 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
             ev("Entrou no Open Finance", nome_de(c), "", c)
         for c in sorted(saiu_of - sairam_aut):
             ev("Saiu do Open Finance", nome_de(c), "", c)
+        # API nova publicada por quem JÁ estava no diretório (quem acabou de entrar já
+        # saiu acima). Compara os CÓDIGOS de família (ApiFamilyType) de todas as
+        # organizações, inclusive as sem API: comparar rótulos fazia uma edição em
+        # APIS_CHAVE virar 75 eventos falsos. Só entre duas execuções que gravaram as
+        # famílias: na primeira, todas pareceriam novas.
+        if "of_familias" in anterior and "of_familias" in estado:
+            chave_api = openfinance_detalhe.APIS_CHAVE
+            for c in sorted(set(estado["of_familias"]) & set(anterior["of_familias"])):
+                novas = set(estado["of_familias"][c]) - set(anterior["of_familias"][c])
+                rotulos = sorted(chave_api[f] for f in novas if f in chave_api)
+                if rotulos:
+                    ev("Publicou API no Open Finance", nome_de(c), ", ".join(rotulos), c)
+    # modalidade de crédito nova: a fonte já compara com 1 ano antes; aqui sai só o que
+    # ainda não tinha saído. Compara pela chave normalizada (o rótulo é só exibição).
+    if comparavel("juros") and "juros_novas" in anterior and "juros_novas" in estado:
+        mn_ant = anterior["juros_novas"]
+        for c in sorted(estado["juros_novas"]):
+            atual_c = estado["juros_novas"][c]
+            novas = sorted(set(atual_c) - set(mn_ant.get(c) or {}))
+            if novas and c in atu:
+                ev("Entrou em modalidade de crédito nova", nome_de(c),
+                   ", ".join(atual_c[k] for k in novas), c)
 
     for l in linhas:
         l.setdefault("CNPJ raiz", "")
@@ -1881,40 +2218,502 @@ def monta_novidades(estado, anterior, entidades, fontes_ok, hoje):
     return linhas, encerrados_novos
 
 
-def escreve_resumo_txt(caminho, novidades, hoje):
-    """Resumo em texto corrido, pronto pra colar no Teams / newsletter de MI."""
-    grupos = {}
-    ref = ""
-    for n in novidades:
-        cat = n["Categoria"]
-        if cat == "Referência":
-            ref = n["Item"]
+# ---------------------------------------------------------------- histórico do radar
+
+# Datas em que o PRÓPRIO radar mudou a forma de ler uma fonte. A comparação que atravessa
+# uma dessas datas é suspensa para aquela fonte, senão a mudança de método vira enxurrada
+# de eventos falsos (38 "Entrou no Open Finance" em 03/08/2026).
+QUEBRAS_DE_METODO = {
+    "openfinance": ["2026-08-03"],   # passou a ler as 38 organizações com RegistrationId nulo
+}
+NOTAS_DE_METODO = {
+    "2026-08-03": "Open Finance passa a contar 38 organizações antes perdidas (RegistrationId "
+                  "nulo): salto de método, não de mercado. Primeira execução com saúde das "
+                  "fontes e situação das instituições gravadas.",
+    "2026-11-30": "BCB deixou de publicar os conglomerados no IF.data; o radar os reconstrói "
+                  "a partir dos membros (validado 131/131 contra o último dado oficial).",
+}
+FONTES_DO_DIFF = ("seg_oficial", "ifdata", "processos", "pix", "openfinance", "ativas",
+                  "entidades", "juros")
+
+# Eventos que dizem respeito a UMA conta e indicam movimento — os que alimentam a janela,
+# a pontuação e as "Contas da semana". (Saídas, correções de cadastro e grafia ficam de fora.)
+EVENTOS_DE_CONTA = (
+    "Nova autorizada", "Nova autorizada (já operava no Pix)", "Começou a operar",
+    "Mudou de tipo de licença",
+    "Novo participante do Pix", "Entrou no Open Finance", "Mudança de segmento (IF.data)",
+    "Mudança de segmento (lista oficial)", "Publicou API no Open Finance",
+    "Entrou em modalidade de crédito nova",
+    "Novo pedido em análise",     # quando vem de instituição JÁ autorizada: pedido de licença nova
+)
+
+
+def carrega_estados():
+    estados = []
+    for p in sorted(HIST_DIR.glob("estado-*.json")):
+        try:
+            estados.append(json.loads(p.read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, OSError):
             continue
-        grupos.setdefault(cat, []).append(n)
-    partes = [f"RADAR BACEN — {hoje.strftime('%d/%m/%Y')}" + (f" ({ref})" if ref else ""), ""]
-    if not grupos or set(grupos) <= {"Primeira execução", "Sem novidades"}:
-        partes.append("Sem novidades desde a última execução."
-                      if "Sem novidades" in grupos else
-                      "Primeira execução — o radar passa a comparar a partir da próxima.")
-    for cat, itens in grupos.items():
-        if cat in ("Primeira execução", "Sem novidades"):
+    return estados
+
+
+def replay_novidades(estados):
+    """Roda a MESMA função de novidades sobre cada par de execuções gravadas: a janela de
+    eventos herda todas as limpezas (reconciliação de identidade, pedido aprovado, ecos,
+    quebras de método). Devolve [(data, linhas)] em ordem cronológica."""
+    res, vistos = [], set()
+    for ant, atu in zip(estados, estados[1:]):
+        vistos |= set(ant.get("autorizadas") or {})
+        fontes = {f: True for f in FONTES_DO_DIFF}
+        fontes.update(atu.get("fontes_ok") or {})
+        for fonte, datas in QUEBRAS_DE_METODO.items():
+            if any(ant.get("data", "") < d <= atu.get("data", "") for d in datas):
+                fontes[fonte] = False
+        try:
+            hoje_par = dt.date.fromisoformat(atu["data"])
+        except (KeyError, ValueError):
             continue
-        partes.append(f"{cat.upper()} ({len(itens)}):")
-        for n in itens:
-            det = f" — {n['Detalhe']}" if n.get("Detalhe") else ""
-            partes.append(f"  • {n['Item']}{det}")
-        partes.append("")
-    partes.append("Fonte: dados abertos do Banco Central do Brasil. "
-                  "Detalhes na planilha mapeamento-bacen.")
-    caminho.write_text("\n".join(partes), encoding="utf-8")
+        linhas, _ = monta_novidades(atu, ant, [], fontes, hoje_par, avisos=[],
+                                    ja_autorizadas=vistos)
+        res.append((atu["data"], linhas))
+    return res
+
+
+def eventos_janela(replay, hoje, dias, categorias=EVENTOS_DE_CONTA):
+    """Eventos de conta detectados nos últimos `dias`, por CNPJ raiz. Com execução manual e
+    irregular, comparar só com a última rodada apagava sinais: 39% dos eventos de prospecção
+    desde julho não apareciam na execução seguinte. A data é a da execução que DETECTOU."""
+    limite = hoje - dt.timedelta(days=dias)
+    por_cnpj = {}
+    for data, linhas in replay:
+        try:
+            quando = dt.date.fromisoformat(data)
+        except ValueError:
+            continue
+        if quando <= limite:
+            continue
+        for l in linhas:
+            c = l.get("CNPJ raiz")
+            if c and l.get("Categoria") in categorias:
+                por_cnpj.setdefault(c, []).append(
+                    {"data": quando, "categoria": l["Categoria"], "detalhe": l.get("Detalhe", ""),
+                     "item": l.get("Item", "")})
+    for evs in por_cnpj.values():
+        evs.sort(key=lambda e: e["data"])
+    return por_cnpj
+
+
+def texto_eventos(evs):
+    """'Começou a operar (14/10); Novo participante do Pix (30/11)' — um evento por tipo,
+    o mais recente."""
+    ultimo = {}
+    for e in evs:
+        ultimo[e["categoria"]] = e["data"]
+    return "; ".join(f"{cat} ({d.strftime('%d/%m')})"
+                     for cat, d in sorted(ultimo.items(), key=lambda kv: kv[1], reverse=True))
+
+
+SEGMENTO_SPSAV = "Sociedade Prestadora de Serviços de Ativos Virtuais"
+
+
+def serie_historica(estados, replay, sistema_de=None):
+    """Uma linha por execução gravada: o mercado em movimento. `sistema_de(nome) -> sistema`
+    (opcional) separa as cooperativas por grande sistema."""
+    from collections import Counter
+    contagens = {data: Counter(l.get("Categoria") for l in linhas) for data, linhas in replay}
+    linhas_serie = []
+    for e in estados:
+        aut = e.get("autorizadas", {})
+        tipos = Counter(v.get("tipo", "") for v in aut.values())
+        proc = e.get("processos", {})
+        segs = Counter(p.get("segmento", "") for p in proc.values())
+        spsav = segs.get(SEGMENTO_SPSAV, 0)
+        c = contagens.get(e.get("data"), Counter())
+        linha = {
+            "Execução": e.get("data", ""),
+            "Autorizadas": len(aut),
+            "Cooperativas": tipos.get("Cooperativa de Crédito", 0),
+            "Instituições de pagamento": tipos.get("Instituição de Pagamento", 0),
+            "SCD": tipos.get("Sociedade de Crédito Direto", 0),
+            "SCFI": tipos.get("Sociedade de Crédito, Financiamento e Investimento", 0),
+            "Bancos múltiplos e comerciais": tipos.get("Banco Múltiplo", 0) + tipos.get("Banco Comercial", 0),
+        }
+        if sistema_de:
+            # sistema_de(cnpj, nome): a MESMA classificação para todas as execuções, senão
+            # o estado antigo (só nome) e o novo (nome+site+e-mail) dariam um salto falso
+            sis = Counter((sistema_de(k, v.get("nome", "")) or "sem grande sistema")
+                          for k, v in aut.items() if v.get("tipo") == "Cooperativa de Crédito")
+            linha["Cooperativas Sicoob"] = sis.get("Sicoob", 0)
+            linha["Cooperativas Sicredi"] = sis.get("Sicredi", 0)
+            linha["Cooperativas sem grande sistema"] = sis.get("sem grande sistema", 0)
+        linha.update({
+            "Fila de autorização": len(proc),
+            "Fila: ativos virtuais (SPSAV)": spsav,
+            "Fila sem SPSAV": len(proc) - spsav,
+            "Fila: IP": segs.get("Instituição de Pagamento", 0),
+            "Fila: SCD": segs.get("Sociedade de Crédito Direto", 0),
+            "Participantes do Pix": len(e.get("pix", [])),
+            "Open Finance (organizações)": len(e.get("openfinance", [])),
+            "Novas autorizadas no período": (c.get("Nova autorizada", 0)
+                                             + c.get("Nova autorizada (já operava no Pix)", 0)),
+            # as duas categorias juntas: execuções gravadas antes de 30/11/2026 não guardam
+            # a situação de quem saiu e não distinguem "a confirmar" de saída
+            "Saíram do cadastro de autorizadas no período": (
+                c.get("Deixou de ser autorizada", 0)
+                + c.get("A confirmar: cadastro do BCB inconsistente", 0)),
+            "Novos pedidos no período": c.get("Novo pedido em análise", 0),
+            # sem isto, "EM NÚMEROS" comparava contra uma execução com fonte parcial
+            # ("Participantes do Pix 844 (+344)")
+            "Fontes com problema na execução": ", ".join(
+                sorted(f for f, ok in (e.get("fontes_ok") or {}).items() if not ok)),
+            "Nota de método": NOTAS_DE_METODO.get(e.get("data", ""), ""),
+        })
+        linhas_serie.append(linha)
+    return linhas_serie
+
+
+# ---------------------------------------------------------------- resumo de 2 minutos
+
+# Tipos que formam o ICP da Matera (bancos, cooperativas, fintechs de crédito, IPs). O resto
+# (DTVM, corretora, consórcio, ativos virtuais) entra no resumo só como contagem/tendência.
+TIPOS_ICP = ("Banco", "Caixa Econômica", "Cooperativa de Crédito", "Crédito Direto",
+             "Empréstimo entre Pessoas", "Instituição de Pagamento", "Crédito, Financiamento",
+             "Microempreendedor")
+EVENTOS_PARA_ACAO = {
+    "Nova autorizada": "recebeu autorização",
+    "Nova autorizada (já operava no Pix)": "recebeu autorização (já operava no Pix)",
+    "Começou a operar": "começou a operar",
+    "Mudou de tipo de licença": "mudou de licença",
+    "Novo participante do Pix": "entrou no Pix",
+    "Entrou no Open Finance": "entrou no Open Finance",
+    "Publicou API no Open Finance": "publicou API no Open Finance",
+    "Entrou em modalidade de crédito nova": "começou a oferecer modalidade de crédito nova",
+    "Mudança de segmento (IF.data)": "mudou de segmento",
+    "Mudança de segmento (lista oficial)": "mudou de segmento na lista oficial",
+    "Novo pedido em análise": "pediu licença",
+}
+
+
+def _situacao_curta(detalhe):
+    """'situação atual: Em Liquidação Extrajudicial; também saiu do Pix' -> 'liquidação'."""
+    s = (detalhe or "").split("situação atual: ", 1)[-1].split(";")[0].strip()
+    for chave, curto in (("Liquida", "liquidação"), ("Falência", "falência"),
+                         ("Intervenção", "intervenção"), ("Administração Especial", "RAET"),
+                         ("Cancelad", "cancelada"), ("não consta", "saiu do cadastro"),
+                         ("Paralisad", "paralisada")):
+        if chave in s:
+            return curto
+    return s.lower() or "saiu do cadastro"
+
+
+def _eh_icp(tipo):
+    return any(k in (tipo or "") for k in TIPOS_ICP)
+
+
+def _curto(nome):
+    """Nome legível: corta a razão social no tipo jurídico ('S.A.', 'LTDA', ' - ')."""
+    n = re.split(r" - | S\.?A\.?(?:\s|$)|\bS/A\b| LTDA", nome or "")[0]
+    n = re.sub(r"\s+", " ", n).strip()
+    return (n.title() if n.isupper() else n)[:55]
+
+
+def _br(n):
+    return f"{n:,}".replace(",", ".")
+
+
+def _delta(atual, antes):
+    if not isinstance(antes, int):
+        return ""
+    d = atual - antes
+    return f"{'+' if d > 0 else ''}{_br(d)}" if d else "="
+
+
+def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, contas=None,
+                   linhas_aut=None, melhor_por_cnpj=None, estado=None, anterior=None,
+                   sistema_de=None, pontuacao_suspensa=""):
+    """Resumo para colar no Teams, para ser lido em 2 minutos.
+
+    Antes era uma lista corrida por categoria técnica: 280 linhas em 30/11/2026, com os
+    pedidos que interessavam enterrados nas linhas 212-214 e 1 em cada 4 linhas sendo
+    ruído. Agora: números com variação, as contas da semana, os movimentos do ICP agrupados
+    por produto (uma linha por instituição), a tendência como fato e o ruído só contado.
+    A aba Novidades continua com tudo, item a item.
+    """
+    from collections import Counter, OrderedDict
+    serie = serie or []
+    contas = contas or []
+    linhas_aut = linhas_aut or []
+    melhor_por_cnpj = melhor_por_cnpj or {}
+    estado, anterior = estado or {}, anterior or {}
+    por_cnpj_aut = {l.get("CNPJ raiz"): l for l in linhas_aut if l.get("CNPJ raiz")}
+    eventos = [n for n in novidades if n.get("Categoria") not in
+               ("Referência", "Primeira execução", "Sem novidades")]
+
+    try:
+        d_ant = dt.date.fromisoformat(anterior_data)
+        desde = f"o que mudou desde {d_ant.strftime('%d/%m/%Y')}, {(hoje - d_ant).days} dias"
+    except ValueError:
+        desde = "primeira execução"
+    L = [f"RADAR BACEN — {hoje.strftime('%d/%m/%Y')} ({desde})"]
+
+    novos_dados = []
+    for chave, rotulo in (("db_seg_oficial", "lista oficial S1-S5"), ("db_ifdata", "IF.data"),
+                          ("db_processos", "processos de autorização")):
+        # como DATA e só para a frente: falha de leitura ("indisponível") ou trimestre que
+        # recuou não é "dado novo"
+        d0 = _data_de(anterior.get(chave)) if anterior else None
+        d1 = _data_de(estado.get(chave))
+        if d0 and d1 and d1 > d0:
+            novos_dados.append(f"{rotulo} ({estado[chave]})")
+    if novos_dados:
+        L.append("Dado novo do BCB nesta execução: " + "; ".join(novos_dados))
+    if pontuacao_suspensa:
+        L.append(f"ATENÇÃO: pontuação e Contas da semana suspensas nesta execução "
+                 f"({pontuacao_suspensa}) — rode de novo mais tarde.")
+    L.append("")
+
+    # ---- EM NÚMEROS
+    if serie:
+        atual = serie[-1]
+        ant_linha = next((s for s in reversed(serie[:-1]) if s["Execução"] == anterior_data), None)
+        primeira = serie[0] if len(serie) > 1 else None
+        ref = f"vs {d_ant.strftime('%d/%m')}" if ant_linha else ""
+        ref2 = f"vs {dt.date.fromisoformat(primeira['Execução']).strftime('%d/%m')}" if primeira else ""
+
+        fonte_da_coluna = {"Open Finance (organizações)": "openfinance"}
+
+        def quebra(col, linha_ref):
+            """Data da mudança de método entre a execução de referência e a atual."""
+            datas = QUEBRAS_DE_METODO.get(fonte_da_coluna.get(col), [])
+            return next((d for d in datas if linha_ref["Execução"] < d <= atual["Execução"]), "")
+
+        fontes_da_coluna = {"Autorizadas": ("ativas", "entidades"),
+                            "Fila de autorização": ("processos",), "Fila sem SPSAV": ("processos",),
+                            "Participantes do Pix": ("pix",),
+                            "Open Finance (organizações)": ("openfinance",)}
+
+        def problema(col, linha_s):
+            ruins = set((linha_s.get("Fontes com problema na execução") or "").split(", "))
+            return bool(ruins & set(fontes_da_coluna.get(col, ())))
+
+        def num(col):
+            v = atual[col]
+            partes = []
+            if problema(col, atual):
+                partes.append("fonte com problema nesta execução")
+            for ref_l in ((ant_linha, primeira) if not partes else ()):
+                if not ref_l:
+                    continue
+                q = quebra(col, ref_l)
+                quando = dt.date.fromisoformat(ref_l["Execução"]).strftime("%d/%m")
+                if q:
+                    partes.append(f"sem comparação: o radar mudou a leitura em "
+                                  f"{dt.date.fromisoformat(q).strftime('%d/%m')}")
+                elif problema(col, ref_l):
+                    partes.append(f"sem comparação: fonte com problema em {quando}")
+                else:
+                    partes.append(_delta(v, ref_l.get(col)))
+            partes = list(dict.fromkeys(x for x in partes if x))
+            return f"{_br(v)} ({' | '.join(partes)})" if partes else _br(v)
+        L.append(f"EM NÚMEROS ({' | '.join(x for x in (ref, ref2) if x)}):")
+        L.append(f"  Autorizadas {num('Autorizadas')} · Fila de autorização "
+                 f"{num('Fila de autorização')}, sem ativos virtuais {num('Fila sem SPSAV')}")
+        L.append(f"  Participantes do Pix {num('Participantes do Pix')} · Open Finance "
+                 f"{num('Open Finance (organizações)')}")
+        L.append("")
+
+    # ---- CONTAS DA SEMANA
+    if contas:
+        L.append("CONTAS DA SEMANA — por onde começar (★ = sinal novo desde a última execução)")
+        for i, c in enumerate(contas, 1):
+            novo = "★ " if hoje.strftime("%d/%m") in c.get("Por que agora", "") else ""
+            L.append(f"  {i:>2}. {novo}{_curto(c['Conta'])} ({c['Tipo']}, {c['UF'] or '-'}) — "
+                     f"{c['Produto sugerido']} {c['Pontuação']}")
+            L.append(f"      {c['Por que agora']}")
+            L.append(f"      Gancho: {c['Gancho de abordagem']}")
+        L.append("")
+
+    # ---- PARA AÇÃO: uma linha por instituição do ICP, agrupada pelo produto mais aderente
+    nas_contas = {c.get("CNPJ raiz") for c in contas}
+    por_inst = OrderedDict()
+    fora_do_perfil = set()
+    for n in eventos:
+        cat = n.get("Categoria")
+        if cat not in EVENTOS_PARA_ACAO:
+            continue
+        cnpj = n.get("CNPJ raiz") or ""
+        aut_l = por_cnpj_aut.get(cnpj)
+        if cat == "Novo pedido em análise":
+            seg = (n.get("Detalhe") or "").split(" (PE")[0]
+            if SEGMENTO_SPSAV in seg or not _eh_icp(seg) or n.get("Item") == PF_OMITIDO:
+                continue
+            # já autorizada com ESSA licença: processo ainda aberto, não licença nova
+            if aut_l and _normaliza_nome(seg) == _normaliza_nome(aut_l.get("Tipo de entidade (BCB)", "")):
+                continue
+            tipo, texto = seg, f"pediu licença de {seg}"
+        else:
+            # sem CNPJ (entrou no cadastro só com o código do BCB): o tipo vem do evento
+            tipo = ((aut_l or {}).get("Tipo de entidade (BCB)", "")
+                    or (n.get("Detalhe") or "").split(" — ")[0].split(" | ")[0])
+            if not _eh_icp(tipo):
+                continue
+            texto = EVENTOS_PARA_ACAO[cat]
+            if cat == "Mudou de tipo de licença":
+                texto = "licença " + (n.get("Detalhe") or "").split(" | ")[0]
+            if "pedido PE" in (n.get("Detalhe") or ""):
+                texto += " (pedido aprovado)"
+        if cnpj in nas_contas:
+            continue
+        chave = cnpj or _normaliza_nome(n.get("Item", ""))
+        pts = (melhor_por_cnpj.get(cnpj) or ("", 0))[1] if aut_l else None
+        if aut_l is not None:
+            # o mesmo filtro das Contas da semana: S1/S2, entidade de sistema cooperativo e
+            # pontuação baixa ficam só na aba (antes a Getnet, S1 do Santander, saía aqui)
+            seg_l = (aut_l.get("Segmento individual (lista oficial)")
+                     or aut_l.get("Segmento do conglomerado (IF.data)") or "")
+            de_sistema = (aut_l.get("Tipo de entidade (BCB)") in pontuacao.TIPOS_DE_SISTEMA_COOP
+                          or aut_l.get("Classe da cooperativa") in ("Central", "Confederação"))
+            if seg_l in ("S1", "S2") or de_sistema or (
+                    not pontuacao_suspensa and (pts or 0) < pontuacao.PONTUACAO_MINIMA):
+                fora_do_perfil.add(chave)
+                continue
+        reg = por_inst.setdefault(chave, {"nome": n.get("Item", ""), "tipo": tipo, "ev": [],
+                                          "pts": pts})
+        if texto not in reg["ev"]:
+            reg["ev"].append(texto)
+    if por_inst:
+        por_produto = {}
+        for chave, reg in por_inst.items():
+            produto = (melhor_por_cnpj.get(chave) or ("", 0))[0] or \
+                (fit_matera(reg["tipo"]) or "Outros").split(" / ")[0].replace(" (coop)", "")
+            por_produto.setdefault(produto, []).append(reg)
+        L.append("PARA AÇÃO — outras instituições do ICP com movimento no período, pelo produto mais aderente")
+        for produto in sorted(por_produto, key=lambda p: -len(por_produto[p])):
+            regs = por_produto[produto]
+            L.append(f"  {produto} ({len(regs)}):")
+            for reg in regs[:12]:
+                L.append(f"    • {_curto(reg['nome'])} — {'; '.join(reg['ev'])}"
+                         + (f" ({reg['pts']} pts)" if reg.get("pts") else ""))
+            if len(regs) > 12:
+                L.append(f"    • … e mais {len(regs) - 12} (aba Novidades)")
+        if fora_do_perfil:
+            L.append(f"  ({len(fora_do_perfil)} conta(s) com movimento fora do perfil — S1/S2, "
+                     f"entidade de sistema cooperativo ou pontuação abaixo de "
+                     f"{pontuacao.PONTUACAO_MINIMA} — ficam só na aba Novidades)")
+        L.append("")
+
+    # ---- TENDÊNCIA E PAUTA: fatos com número, prontos para virar pauta (conferir antes)
+    fatos = []
+    pedidos = [n for n in eventos if n.get("Categoria") == "Novo pedido em análise"]
+    spsav = [n for n in pedidos if SEGMENTO_SPSAV in (n.get("Detalhe") or "")]
+    if spsav:
+        fato = (f"{len(spsav)} dos {len(pedidos)} novos pedidos de autorização são de prestadoras "
+                f"de serviços de ativos virtuais (SPSAV)")
+        if serie and len(serie) > 1:
+            fato += (f"; na fila, elas foram de {serie[0]['Fila: ativos virtuais (SPSAV)']} "
+                     f"({dt.date.fromisoformat(serie[0]['Execução']).strftime('%d/%m')}) para "
+                     f"{serie[-1]['Fila: ativos virtuais (SPSAV)']}. Sem elas, a fila foi de "
+                     f"{serie[0]['Fila sem SPSAV']} para {serie[-1]['Fila sem SPSAV']}")
+        fatos.append(fato)
+        ligados = pedidos_com_nome_de_licenciada(spsav, estado)
+        if ligados:
+            grupos = sorted(set(ligados.values()))
+            fatos.append(f"{len(ligados)} desses pedidos de ativos virtuais levam o nome de "
+                         f"instituições que já têm licença no BCB ({', '.join(grupos)}) — mesmo "
+                         f"prefixo no nome; confirme o vínculo societário antes de citar")
+    if fatos:
+        L.append("TENDÊNCIA E PAUTA (fatos do período — confira no normativo antes de publicar)")
+        for f in fatos:
+            L.append(f"  • {f}.")
+        L.append("")
+
+    # ---- CONSOLIDAÇÃO E SAÍDAS
+    saidas = [n for n in eventos if n.get("Categoria") == "Deixou de ser autorizada"]
+    if saidas:
+        L.append("CONSOLIDAÇÃO E SAÍDAS")
+        coops = [n for n in saidas if "COOPERATIVA" in _normaliza_nome(n.get("Item", ""))]
+        if coops:
+            sis = Counter((sistema_de(n.get("CNPJ raiz") or "", n.get("Item", ""))
+                           if sistema_de else "") or "sem grande sistema" for n in coops)
+            L.append(f"  • {len(coops)} cooperativas deixaram de ser autorizadas: "
+                     + ", ".join(f"{v} {k}" for k, v in sis.most_common()))
+        outras = [n for n in saidas if n not in coops]
+        if outras:
+            L.append(f"  • Outras saídas ({len(outras)}): " + "; ".join(
+                f"{_curto(n['Item'])} ({_situacao_curta(n.get('Detalhe'))})"
+                for n in outras[:15]) + (" …" if len(outras) > 15 else ""))
+        saiu_of = [_curto(n["Item"]) for n in eventos if n.get("Categoria") == "Saiu do Open Finance"]
+        if saiu_of:
+            L.append("  • Saíram do Open Finance: " + ", ".join(saiu_of))
+        L.append("")
+
+    contagem = Counter(n.get("Categoria") for n in eventos)
+    fora = []
+    for cat, rotulo in (("Novo pedido em análise", "novos pedidos (no resumo, só os do ICP)"),
+                        ("Mudou de razão social", "trocas de razão social"),
+                        ("A confirmar: cadastro do BCB inconsistente", "registros a confirmar no cadastro do BCB"),
+                        ("Pedido saiu da análise sem autorização correspondente", "pedidos que saíram da fila sem autorização"),
+                        ("Saiu do Pix", "saídas do Pix"),
+                        ("Correção cadastral do BCB (mesmo trimestre)", "correções cadastrais do BCB"),
+                        ("Fonte com problema", "avisos de fonte (ver aba Leia-me)")):
+        if contagem.get(cat):
+            fora.append(f"{contagem[cat]} {rotulo}")
+    if not eventos:
+        L.append("Sem novidades desde a última execução." if anterior else
+                 "Primeira execução — o radar passa a comparar a partir da próxima.")
+    L.append(f"Na planilha: {len(eventos)} eventos no total, aba Novidades"
+             + (f" — inclui {'; '.join(fora)}" if fora else "") + ".")
+    L.append("Fonte: dados abertos do Banco Central do Brasil.")
+    caminho.write_text("\n".join(L) + "\n", encoding="utf-8")
+
+
+def pedidos_com_nome_de_licenciada(pedidos, estado):
+    """{item do pedido: prefixo do nome em comum} para pedidos cujo nome começa como o de
+    uma autorizada. O prefixo é o MAIS LONGO em comum (até a primeira palavra genérica):
+    'Mercado Bitcoin' casa com a corretora Mercado Bitcoin, não com o Mercado Pago."""
+    nomes = {}
+    for v in (estado.get("autorizadas") or {}).values():
+        palavras = _normaliza_nome(v.get("nome", "")).split()
+        if palavras and palavras[0] not in _PALAVRAS_GENERICAS_GRUPO:
+            nomes.setdefault(palavras[0], []).append(palavras)
+    out = {}
+    for n in pedidos:
+        p = _normaliza_nome(n.get("Item", "")).split()
+        if not p or p[0] not in nomes:
+            continue
+        melhor = 0
+        for outro in nomes[p[0]]:
+            k = 0
+            while (k < min(len(p), len(outro)) and p[k] == outro[k]
+                   and (k == 0 or p[k] not in _PALAVRAS_PARA_DE_PREFIXO)):
+                k += 1
+            melhor = max(melhor, k)
+        out[n.get("Item", "")] = " ".join(w.title() if len(w) > 3 else w for w in p[:melhor])
+    return out
+
+
+_PALAVRAS_PARA_DE_PREFIXO = {
+    "SOCIEDADE", "INSTITUICAO", "PRESTADORA", "SERVICOS", "ATIVOS", "VIRTUAIS", "PAGAMENTO",
+    "PAGAMENTOS", "CORRETORA", "DISTRIBUIDORA", "CREDITO", "FINANCEIRA", "BANCO", "DIGITAL",
+    "ASSETS", "INVESTIMENTOS", "TITULOS", "VALORES", "MOBILIARIOS", "CAMBIO", "BRASIL",
+}
+
+_PALAVRAS_GENERICAS_GRUPO = {
+    "BANCO", "SOCIEDADE", "BRASIL", "COOPERATIVA", "NEO", "BASE", "CROSS", "GATE", "MEGA",
+    "FAST", "URBAN", "PAX", "ZERO", "CONTA", "INSTITUICAO", "DISTRIBUIDORA", "CORRETORA",
+    "ESTADO", "AGENCIA", "CAIXA", "ASSOCIACAO", "COMPANHIA", "CENTRAL", "CONFEDERACAO",
+}
 
 
 # ---------------------------------------------------------------- dashboard HTML
 
 def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes,
-                      migracoes, novidades, fila, meta):
+                      migracoes, novidades, fila, meta, contas=None, serie=None,
+                      contas_vazio=""):
     """Dashboard estático auto-contido (sem internet, sem servidor) — abre no navegador."""
     esc = html_mod.escape
+    contas, serie = contas or [], serie or []
 
     def barras(pares, unidade="", cor="#2E75B6"):
         pares = [(n, v) for n, v in pares if isinstance(v, (int, float))]
@@ -1969,7 +2768,19 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
     novidades_reais = [n for n in novidades
                        if n["Categoria"] not in ("Referência", "Primeira execução", "Sem novidades")]
 
-    kpis = [("Autorizadas", len(autorizadas)), ("Em autorização", len(proc)),
+    contas_html = "".join(
+        f"<tr><td>{esc(c['Conta'])}<br><small>{esc(c['Tipo'])} · {esc(c['UF'] or '-')}</small></td>"
+        f"<td>{esc(c['Produto sugerido'])}</td><td class='c'>{c['Pontuação']}</td>"
+        f"<td>{esc(c['Por que agora'])}</td><td>{esc(c['Gancho de abordagem'])}</td></tr>"
+        for c in contas) or (f"<tr><td colspan='5'>{esc(contas_vazio or 'nenhuma conta com sinal nos últimos 90 dias e pontuação mínima')}</td></tr>")
+    cols_serie = ["Execução", "Autorizadas", "Fila de autorização", "Fila: ativos virtuais (SPSAV)",
+                  "Fila sem SPSAV", "Participantes do Pix", "Open Finance (organizações)",
+                  "Fontes com problema na execução"]
+    serie_html = "".join(
+        "<tr>" + "".join(f"<td class='c'>{esc(str(s.get(k, '')))}</td>" for k in cols_serie) + "</tr>"
+        for s in serie[-10:]) or "<tr><td>sem histórico</td></tr>"
+    th_serie = "".join(f"<th>{esc(k)}</th>" for k in cols_serie)
+    kpis =[("Autorizadas", len(autorizadas)), ("Em autorização", len(proc)),
             ("Participantes Pix", len(pix_linhas)), ("Open Finance", len(of_linhas)),
             ("Regimes especiais", len(regimes)),
             ("Novidades", len(novidades_reais))]
@@ -2050,6 +2861,11 @@ chaves Pix {meta['db_chaves']} · fonte: dados abertos BCB</p></header>
 <div class="card full"><h2>Fila de autorização por segmento pretendido</h2>
 <table><tr><th>Segmento</th><th>Em análise</th><th>Idade média (dias)</th>
 <th>Desfechos monitorados</th><th>Tempo médio (dias)</th></tr>{fila_html}</table></div>
+<div class="card full"><h2>Contas da semana — por onde começar</h2>
+<table><tr><th>Conta</th><th>Produto</th><th>Pontos</th><th>Por que agora</th><th>Gancho</th></tr>{contas_html}</table>
+<p class='vazio'>Pontuação é heurística de marketing (pontuacao.py), não dado do BCB.</p></div>
+<div class="card full"><h2>Mercado em movimento — execuções do radar</h2>
+<table><tr>{th_serie}</tr>{serie_html}</table></div>
 <div class="card full"><h2>Novidades desde a última execução</h2>
 <table><tr><th>Categoria</th><th>Instituição</th><th>Detalhe</th></tr>{nov_html}</table></div>
 </main>
@@ -2117,6 +2933,20 @@ DICIONARIO = (
        ("Novidades", "Entrou no cadastro de autorizadas (já atuava)",
         "A entidade passou a constar como autorizada, mas já atuava havia mais de 12 meses "
         "segundo o IF.data: correção do cadastro do BCB, não licença nova"),
+       ("Novidades", "Voltou ao cadastro de autorizadas",
+        "Já constava como autorizada numa execução anterior do radar e tinha sumido do cadastro: "
+        "costuma ser correção do BCB, não licença nova"),
+       ("Novidades", "Nova autorizada (a confirmar)",
+        "Entrou no cadastro numa execução em que o IF.data estava fora do ar: não deu para conferir "
+        "se já atuava antes. Não entra na pontuação nem nas Contas da semana"),
+       ("Novidades", "Nova autorizada (já operava no Pix)",
+        "Licença nova de quem já participava do Pix antes (operava abaixo do teto regulatório): "
+        "regularização, não operação começando do zero"),
+       ("Tipo da cooperativa", "Livre Admissão / Empregados ou Servidores / …",
+        "Do cadastro de cooperativas do BcBase: o critério de associação da cooperativa"),
+       ("Série histórica", "Fontes com problema na execução",
+        "Fontes que estavam fora do ar ou incompletas naquela execução: os números delas não "
+        "são comparáveis com as outras linhas"),
        ("Novidades", "A confirmar: cadastro do BCB inconsistente",
         "Saiu do cadastro com a situação 'Falta de integridade referencial na fonte' — costuma "
         "ser falha temporária do BCB, não saída do mercado"),
@@ -2124,7 +2954,55 @@ DICIONARIO = (
         "Nenhuma autorizada nova com o mesmo CNPJ ou nome. O BCB não informa o motivo "
         "(arquivamento, desistência, indeferimento ou aprovação sob outro nome)"),
        ("Em autorização", "Pessoa física (nome omitido)",
-        "Pedido feito por pessoa física: o nome não é reproduzido (regra de dados pessoais da Matera)")]
+        "Pedido feito por pessoa física: o nome não é reproduzido (regra de dados pessoais da Matera)"),
+       ("Sistema cooperativo", "Sicoob / Sicredi / Unicred / Cresol / Ailos / Credisis / Uniprime",
+        "Inferido do nome, nome fantasia, site e e-mail cadastrados no BCB (sistemas_coop.py). "
+        "'Nenhum grande sistema identificado' não prova independência: a singular pode ser de "
+        "um sistema menor ou não usar o nome do sistema"),
+       ("Open Finance", "Via sistema X",
+        "A singular não está no diretório, mas a confederação/central do sistema X está — "
+        "costuma atender as singulares pelo próprio servidor. Não diz quais APIs atendem a singular"),
+       ("OF papéis", "CONTA / DADOS / PAGTO / CCORR",
+        "Papéis ativos no diretório: detentora de conta, transmissora/receptora de dados, "
+        "iniciadora de pagamento, correspondente de crédito"),
+       ("OF APIs-chave", "lista",
+        "APIs ativas e certificadas no diretório (openfinance_detalhe.APIS_CHAVE). As de "
+        "pagamento indicam a detentora de conta que ACEITA iniciação; as de crédito indicam "
+        "compartilhamento de contratos, não concessão de crédito"),
+       ("Clientes de crédito (qtd)", "número",
+        "IF.data relatório 10: clientes com operação de crédito ativa identificados no SCR "
+        "(acima do limite de individualização). Não é a base total de clientes"),
+       ("Clientes de crédito YoY (%)", "número",
+        "Variação contra o mesmo trimestre do ano anterior; vazio quando a base tem menos de 100 clientes"),
+       ("PJ micro e pequena (% da carteira PJ)", "número",
+        "IF.data relatório 14: (micro + pequena) / total da carteira PJ publicado pelo BCB"),
+       ("Índice de Basileia (%)", "número",
+        "IF.data relatório 5. Acima de 100% é real (RWA ínfimo); negativo indica PR negativo"),
+       ("Nível dos indicadores", "Instituição / Conglomerado prudencial",
+        "No nível conglomerado o número é do GRUPO inteiro (ex.: uma SCD do grupo Itaú mostra "
+        "os clientes do Itaú) — leia junto com esta coluna"),
+       ("Modalidades de crédito (BCB)", "lista",
+        "Modalidades em que a instituição concedeu operação nas 2 semanas mais recentes do "
+        "ranking de taxas de juros do BCB. Só bancos e financeiras reportam: vazio não "
+        "significa que não opera crédito"),
+       ("Modalidade de crédito nova (12 meses)", "lista",
+        "Modalidade que a instituição não operava em nenhuma de 13 semanas de um ano antes. "
+        "Cerca de 1 em 5 é retomada de linha parada há mais de 3 meses, não linha inédita"),
+       ("Pedido de nova licença em análise", "segmento pretendido",
+        "A instituição já é autorizada e tem pedido em aberto para OUTRO tipo de licença"),
+       ("Produto mais aderente / Pontuação / Porquê", "0 a 100",
+        "Heurística de marketing (pontuacao.py), NÃO dado do BCB: soma pontos por tipo, porte, "
+        "crescimento e eventos recentes, com redutores (S1 x0,2; S2 x0,5; sistema cooperativo "
+        "x0,25; membro não líder de conglomerado x0,5). As colunas 'Score <produto>' trazem os 6"),
+       ("Eventos recentes (180 d)", "lista",
+        "Movimentos detectados pelo radar nos últimos 180 dias, com a data da execução que "
+        "detectou — não só desde a última execução"),
+       ("Contas da semana", "aba própria",
+        "Até 10 contas com evento nos últimos 90 dias e pontuação >= 40, fora S1/S2 e entidades "
+        "de sistema cooperativo; o evento mais recente vem primeiro"),
+       ("Série histórica", "aba própria",
+        "Uma linha por execução gravada do radar. 'Nota de método' marca quando o RADAR mudou a "
+        "forma de ler uma fonte — salto nessa linha não é movimento de mercado")]
 )
 
 
@@ -2134,8 +3012,9 @@ SEG_CORES = {"S1": "1F4E79", "S2": "2E75B6", "S3": "9DC3E6", "S4": "DEEBF7", "S5
 COLS_MOEDA = {"Ativo total (R$ mi)", "Carteira de crédito (R$ mi)",
               "Patrimônio líquido (R$ mi)", "Lucro líquido (R$ mi)",
               "Ativo somado dos membros (R$ mi)", "Ativo YoY (%)", "Carteira YoY (%)",
-              "Ativo há 1 ano (R$ mi)"}
-COLS_INTEIRO = {"Chaves Pix (qtd)"}
+              "Ativo há 1 ano (R$ mi)", "Clientes de crédito YoY (%)",
+              "PJ micro e pequena (% da carteira PJ)", "Índice de Basileia (%)"}
+COLS_INTEIRO = {"Chaves Pix (qtd)", "Clientes de crédito (qtd)"}
 COLS_SEGMENTO = {"Segmento individual (lista oficial)", "Segmento do conglomerado (IF.data)",
                  "Segmento", "De", "Para"}
 
@@ -2170,10 +3049,10 @@ def escreve_excel(caminho, abas, metadados):
     seg_fonts = {s: Font(color="FFFFFF" if s in ("S1", "S2") else "000000")
                  for s in SEG_CORES}
 
-    def aba(nome, linhas, larguras=None):
+    def aba(nome, linhas, larguras=None, vazio=None):
         ws = wb.create_sheet(nome)
         if not linhas:
-            ws["A1"] = "Fonte indisponível nesta atualização — rode o script novamente mais tarde."
+            ws["A1"] = vazio or "Fonte indisponível nesta atualização — rode o script novamente mais tarde."
             return
         cols = list(linhas[0].keys())
         ws.append(cols)
@@ -2201,12 +3080,22 @@ def escreve_excel(caminho, abas, metadados):
             ws.column_dimensions[get_column_letter(i)].width = largura
 
     aba("Visão geral", abas["visao"], {"Bloco": 45, "Indicador": 60, "Valor": 16})
-    aba("Autorizadas", abas["autorizadas"], {"Nome": 55, "Site": 35, "E-mail": 32})
+    aba("Contas da semana", abas.get("contas") or [],
+        {"Conta": 45, "Tipo": 30, "Por que agora": 55, "Gancho de abordagem": 60,
+         "Por que este produto": 80, "Site": 30},
+        vazio=abas.get("contas_vazio") or
+              "Nenhuma conta com evento nos últimos 90 dias e pontuação mínima nesta execução "
+              "(ver colunas 'Pontuação' e 'Eventos recentes' na aba Autorizadas).")
+    aba("Autorizadas", abas["autorizadas"],
+        {"Nome": 55, "Site": 35, "E-mail": 32, "Porquê": 70, "Eventos recentes (180 d)": 50,
+         "Modalidades de crédito (BCB)": 60, "OF APIs-chave": 60, "Nível dos indicadores": 30})
     aba("Novidades", abas["novidades"], {"Item": 60, "Detalhe": 70})
     aba("Em autorização", abas["processos"], {"Interessado": 55})
     aba("Fila de autorização", abas["fila"], {"Segmento pretendido": 50})
     aba("Conglomerados", abas["conglomerados"], {"Conglomerado (IF.data)": 45, "Membros": 90})
     aba("Migrações de segmento", abas["migracoes"], {"Nome": 60})
+    aba("Série histórica", abas.get("serie") or [], {"Execução": 12, "Nota de método": 90},
+        vazio="Sem execuções gravadas em historico\\ ainda.")
     aba("Participantes do Pix", abas["pix"], {"Nome": 60})
     aba("Open Finance", abas["openfinance"], {"Organização": 55})
     aba("Regimes especiais", abas["regimes"], {"Nome": 55})
@@ -2258,6 +3147,15 @@ def escreve_excel(caminho, abas, metadados):
         "COLUNA 'FIT MATERA': heurística de marketing (tipo de entidade -> produtos com",
         "melhor encaixe). É configurável no topo do script (lista FIT_MATERA) e NÃO é",
         "informação do BCB — use como filtro inicial de priorização, não como verdade.",
+        "",
+        "PONTUAÇÃO E CONTAS DA SEMANA: 'Produto mais aderente', 'Pontuação' (0-100) e 'Porquê'",
+        "ordenam QUEM priorizar; os pesos ficam em codigo\\pontuacao.py e são heurística de",
+        "marketing, não dado do BCB. A aba 'Contas da semana' junta pontuação e evento recente",
+        "(últimos 90 dias). Os eventos vêm de TODAS as execuções gravadas, não só da última.",
+        "",
+        "INDICADORES DO IF.DATA (clientes de crédito, PJ micro e pequena, Basileia): quando a",
+        "coluna 'Nível dos indicadores' diz 'Conglomerado prudencial', o número é do grupo",
+        "inteiro, não da instituição da linha.",
         "",
         "POR QUE HÁ DUAS COLUNAS DE SEGMENTO (e por que podem divergir):",
         "  - 'Segmento individual (lista oficial)': enquadramento publicado na página de",
@@ -2321,6 +3219,7 @@ def main():
         f_of = ex.submit(coleta_openfinance)
         f_seg = ex.submit(coleta_segmentacao_oficial)
         f_ifdata = ex.submit(coleta_ifdata, hoje)
+        f_juros = ex.submit(coleta_juros, hoje)
 
         entidades = f_entidades.result()
         if len(entidades) < MINIMOS["entidades"]:
@@ -2329,6 +3228,7 @@ def main():
                 f"(esperado >= {MINIMOS['entidades']}). Planilha NÃO gerada. Tente mais tarde.")
 
         ifdata, db_ifdata = f_ifdata.result()
+        ifdata_bruto = ifdata        # completa_conglomerados devolve lista nova, não altera esta
         nomes_congl = carrega_nomes_conglomerados()
         # a referência de volume é o dado CRU da fonte: se contasse os conglomerados
         # reconstruídos, a execução seguinte veria uma "queda" que não existe
@@ -2344,6 +3244,7 @@ def main():
                   f"{', '.join(f'{c} {s}' for c, s in congl_divergentes[:3])}")
         f_valores = ex.submit(coleta_valores, db_ifdata)
         f_migracoes = ex.submit(coleta_migracoes, hoje, db_ifdata)
+        f_ind = ex.submit(coleta_indicadores_ifdata, db_ifdata)
 
         coops = f_coops.result()
         processos, db_processos = f_processos.result()
@@ -2356,15 +3257,26 @@ def main():
         f_cresc = ex.submit(coleta_crescimento, db_ifdata, valores)
         migracoes = f_migracoes.result()
         cresc = f_cresc.result()
+        ind_atual, ind_ano_ant = f_ind.result()
+        juros_atuais, juros_novas, _juros_info = f_juros.result()
+
 
     ativas = checa("ativas", entidades_ativas(entidades),
                    "Autorizadas (após o filtro de situação)")
+    # depois do checa("ativas"): o contrato das entidades também pode suspender as autorizadas
+    perfis = verifica_contratos({
+        "entidades": entidades, "cooperativas": coops, "ifdata": ifdata_bruto,
+        "valores": BRUTOS.get("valores") or [], "processos": processos,
+        "contatos": BRUTOS.get("contatos") or [], "pix": pix_rows,
+        "chaves": BRUTOS.get("chaves") or [], "openfinance": of_rows,
+        "seg_oficial": seg_oficial})
     coops_info = {}
     for c in coops:
         if c.get("descricaoTipoSituacaoPessoaJuridica") in SITUACOES_AUTORIZADAS:
             raiz = cnpj8_de(c.get("codigoCNPJ8"), c.get("codigoCNPJ14"))
             if raiz:
-                coops_info[raiz] = {"classe": c.get("descricaoClasseCooperativa") or "",
+                coops_info[raiz] = {"tipo": (c.get("descricaoTipoCooperativa") or "").replace("\x96", "–"),
+                                    "classe": c.get("descricaoClasseCooperativa") or "",
                                     "categoria": c.get("descricaoCategoriaCooperativa") or ""}
     por_cnpj8, por_cod = indice_ifdata(ifdata)
     mapa_oficial, nao_cruzados = cruza_segmentacao(seg_oficial, ativas, por_cod)
@@ -2376,9 +3288,20 @@ def main():
     autorizadas = monta_autorizadas(ativas, por_cnpj8, por_cod, contatos, mapa_oficial,
                                     valores, pix_map, chaves, of_cnpjs, cresc, hoje,
                                     coops_info)
+    of_diag = []
+    of_det = openfinance_detalhe.papeis_e_apis(of_rows, diagnostico=of_diag, hoje=hoje)
+    if of_rows and len(of_diag) > len(of_rows) * 0.1:
+        aviso(f"Open Finance: {len(of_diag)} organizações descartadas no detalhe de papéis/APIs "
+              f"(ex.: {of_diag[0]}) — o formato do diretório pode ter mudado.")
+    indicadores = ifdata_indicadores.indicadores_por_instituicao(ind_atual, ind_ano_ant, ifdata)
+    pedidos_licenca = pedidos_de_nova_licenca(
+        processos, {l["CNPJ raiz"]: l["Tipo de entidade (BCB)"] for l in autorizadas if l["CNPJ raiz"]})
+    autorizadas, sistema_por_cnpj = enriquece_autorizadas(
+        autorizadas, of_cnpjs=of_cnpjs, of_det=of_det, indicadores=indicadores,
+        juros_atuais=juros_atuais, juros_novas=juros_novas, pedidos_licenca=pedidos_licenca)
     proc = monta_processos(processos)
     pix_linhas = monta_pix(pix_rows, cnpjs_ativas, chaves)
-    of_linhas = monta_openfinance(of_rows, cnpjs_ativas)
+    of_linhas = monta_openfinance(of_rows, cnpjs_ativas, of_det)
     regimes = monta_regimes_especiais(entidades)
     coop_linhas = monta_cooperativas(coops, por_cnpj8, por_cod)
 
@@ -2389,18 +3312,27 @@ def main():
               + ". Rode de novo mais tarde; se persistir, mostre esta linha a quem mantém o radar.")
     fontes_ok = {f: SAUDE.get(f, True) for f in
                  ("seg_oficial", "ifdata", "processos", "pix", "openfinance", "chaves",
-                  "contatos", "valores", "entidades", "ativas")}
+                  "contatos", "valores", "entidades", "ativas", "juros", "indicadores",
+                  "cooperativas")}
+    # IF.data que RECUOU de trimestre (o mais recente não respondeu): comparar 202512 com o
+    # 202606 da execução anterior publicaria migrações de segmento ao contrário, e a volta
+    # republicaria as já anunciadas. Gravar a fonte como não comparável fecha os dois lados.
+    melhor_db = str(VOLUMES_ANTERIORES.get("_db_ifdata") or "")
+    if db_ifdata != "indisponível" and melhor_db and db_ifdata < melhor_db:
+        fontes_ok["ifdata"] = False
     volumes = dict(VOLUMES_ANTERIORES)
     for fonte, n in (("seg_oficial", len(seg_oficial)), ("ifdata", n_ifdata_bruto),
                      ("processos", len(processos)), ("pix", len(pix_rows)),
                      ("openfinance", len(of_rows)), ("chaves", len(chaves)),
                      ("contatos", len(contatos)), ("entidades", len(entidades)),
-                     ("ativas", len(ativas))):
-        if SAUDE.get(fonte, True):      # só a execução sadia atualiza a referência
+                     ("ativas", len(ativas)), ("cooperativas", len(coops))):
+        # só a execução sadia atualiza a referência — ou a que aceitou o patamar novo
+        if SAUDE.get(fonte, True) or fonte in ACEITOS:
             volumes[fonte] = n
     if db_ifdata != "indisponível":
         volumes["_db_ifdata"] = max(str(VOLUMES_ANTERIORES.get("_db_ifdata") or ""), db_ifdata)
     volumes["_pendente"] = dict(PENDENTES)     # só sobrevive se a queda se repetir
+    volumes["_perfis"] = perfis                # contratos: a referência da próxima execução
     salva_volumes(volumes)
 
     # dado velho é tão perigoso quanto dado errado: aqui a defasagem deixa de ficar
@@ -2413,16 +3345,71 @@ def main():
                           processos, pix_rows, of_rows, db_seg_oficial,
                           fontes_ok=fontes_ok, db_ifdata=db_ifdata,
                           db_processos=db_processos)
+    for k, v in estado["autorizadas"].items():
+        if k in sistema_por_cnpj:
+            v["sistema"] = sistema_por_cnpj[k]
+    # gravados para o diff da PRÓXIMA execução (a primeira com eles não gera evento)
+    estado["of_familias"] = {c: d.get("familias") or [] for c, d in of_det.items()}
+    if SAUDE.get("juros"):
+        estado["juros_novas"] = {c: {juros_modalidades._sem_acento(r): r for r in sorted(v)}
+                                 for c, v in juros_novas.items()}
     anterior = carrega_estado_anterior(hoje)
-    novidades, encerrados_novos = monta_novidades(estado, anterior, entidades, fontes_ok, hoje)
+    ja_autorizadas = set()
+    for e_h in carrega_estados():
+        if e_h.get("data", "") < hoje.isoformat():
+            ja_autorizadas |= set(e_h.get("autorizadas") or {})
+    if anterior:
+        # situação de quem saiu do cadastro de autorizadas: sem ela, o replay do histórico
+        # classificaria "cadastro do BCB inconsistente" como saída (35 contra 31 em 30/11)
+        sit = {cnpj8_de(e.get("codigoCNPJ8"), e.get("codigoCNPJ14")):
+               e.get("descricaoTipoSituacaoPessoaJuridica") or "?" for e in entidades}
+        estado["situacao_saidas"] = {c: sit[c] for c in
+                                     set(anterior.get("autorizadas") or {}) - set(estado["autorizadas"])
+                                     if c in sit}
+    novidades, encerrados_novos = monta_novidades(estado, anterior, entidades, fontes_ok, hoje,
+                                                  ja_autorizadas=ja_autorizadas)
     HIST_DIR.mkdir(exist_ok=True)
     (HIST_DIR / f"estado-{hoje.isoformat()}.json").write_text(
         json.dumps(estado, ensure_ascii=False), encoding="utf-8")
     encerrados = registra_encerrados(encerrados_novos)
     fila = monta_fila(processos, encerrados, hoje)
     conglomerados = monta_conglomerados(ativas, por_cnpj8, por_cod, valores)
+
+    # histórico do radar: eventos em janela fixa, pontuação, contas da semana e série
+    estados = carrega_estados()
+    replay = replay_novidades(estados)
+    janela = eventos_janela(replay, hoje, 180)
+    suspensa = ""
+    if db_ifdata == "indisponível" or not SAUDE.get("ifdata", True):
+        suspensa = "IF.data indisponível ou incompleto (sem segmento, conglomerado e porte)"
+    elif not SAUDE.get("valores", True):
+        suspensa = "valores do IF.data incompletos (porte financeiro faltando)"
+    if suspensa:
+        aviso(f"Pontuação e Contas da semana suspensas nesta execução: {suspensa}. Rode de "
+              f"novo mais tarde.")
+    autorizadas, scores, eventos_por_cnpj = pontua_autorizadas(
+        autorizadas, janela=janela, pedidos_licenca=pedidos_licenca, migracoes=migracoes,
+        pix_map=pix_map, juros_novas=juros_novas, hoje=hoje,
+        pix_ok=bool(SAUDE.get("pix", True) and pix_rows),
+        teto_crescimento=cfg_num("crescimento_maximo_plausivel_pct", 10, 100000),
+        suspensa=suspensa)
+    contas = [] if suspensa else pontuacao.contas_da_semana(autorizadas, scores, eventos_por_cnpj, hoje)
+    contas_vazio = (f"Contas da semana suspensas nesta execução: {suspensa}. Rode de novo mais tarde."
+                    if suspensa else "")
+
+    def sistema_de(cnpj, nome):
+        if cnpj in sistema_por_cnpj:
+            return sistema_por_cnpj[cnpj]
+        s_ant = ((anterior or {}).get("autorizadas") or {}).get(cnpj, {}).get("sistema")
+        return s_ant if s_ant is not None else sistemas_coop.sistema_cooperativo(nome)
+    serie = serie_historica(estados, replay, sistema_de=sistema_de)
+    melhor = {c: pontuacao.melhor_produto(sc)[:2] for c, sc in scores.items()}
+
     REL_DIR.mkdir(exist_ok=True)
-    escreve_resumo_txt(REL_DIR / f"novidades-{hoje.isoformat()}.txt", novidades, hoje)
+    escreve_resumo(REL_DIR / f"novidades-{hoje.isoformat()}.txt", novidades, hoje,
+                   anterior_data=(anterior or {}).get("data", ""), serie=serie, contas=contas,
+                   linhas_aut=autorizadas, melhor_por_cnpj=melhor, estado=estado,
+                   anterior=anterior, sistema_de=sistema_de, pontuacao_suspensa=suspensa)
 
     meta = {
         "gerado_em": dt.datetime.now().strftime("%d/%m/%Y %H:%M"),
@@ -2439,6 +3426,7 @@ def main():
     saida = REL_DIR / f"mapeamento-bacen-{hoje.isoformat()}.xlsx"
     escreve_excel(saida, {
         "visao": visao, "autorizadas": autorizadas, "novidades": novidades,
+        "contas": contas, "serie": serie, "contas_vazio": contas_vazio,
         "processos": proc, "fila": fila, "conglomerados": conglomerados,
         "migracoes": migracoes, "pix": pix_linhas, "openfinance": of_linhas,
         "regimes": regimes, "coops": coop_linhas, "seg_oficial": seg_oficial,
@@ -2446,7 +3434,8 @@ def main():
     }, meta)
     dash = OUT_DIR / "dashboard-bacen.html"
     escreve_dashboard(dash, autorizadas, proc, pix_linhas, of_linhas, regimes,
-                      migracoes, novidades, fila, meta)
+                      migracoes, novidades, fila, meta, contas=contas, serie=serie,
+                      contas_vazio=contas_vazio)
 
     pasta_compartilhada = CONFIG.get("pasta_compartilhada") or ""
     if not isinstance(pasta_compartilhada, str):
@@ -2493,6 +3482,7 @@ def main():
     print(f"   Resumo:    relatorios\\novidades-{hoje.isoformat()}.txt")
     print(f"   Autorizadas: {len(autorizadas)} | Em autorizacao: {len(proc)} | "
           f"Conglomerados: {len(conglomerados)} | Migracoes: {len(migracoes)}")
+    print(f"   Contas da semana: {len(contas)} (aba 'Contas da semana')")
     if AVISOS:
         print(f"   ATENCAO: {len(AVISOS)} aviso(s) — ver aba Leia-me.")
 
