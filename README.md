@@ -22,6 +22,8 @@ prospecção** (pontuação por produto e "Contas da semana").
 | Arquivo | O que faz |
 |---|---|
 | `atualizar_mapeamento_bacen.py` | gerador: coleta, cruzamentos, novidades, abas, dashboard e resumo |
+| `gatilhos.py` | gatilhos para o SDR (por que ligar agora): fato + fonte + abertura sugerida; ficha das Contas da semana |
+| `regulatorio.py` + `regulatorio.json` | calendário regulatório e o que muda ao subir de segmento — dados curados à mão, com norma e URL oficial |
 | `envio_email.py` | e-mail semanal pelo Amazon SES (conta do clipping), destinatários, aviso ao Operador |
 | `pontuacao.py` | pontuação 0-100 por produto Matera e a lista "Contas da semana" (heurística de marketing — pesos editáveis) |
 | `sistemas_coop.py` | sistema cooperativo de cada cooperativa (Sicoob, Sicredi, Cresol…) e Open Finance "via sistema" |
@@ -44,6 +46,28 @@ com `requests` e `openpyxl` (`pip install requests openpyxl truststore`).
 - **Seguintes**: ~45 s (caches incrementais em `historico/`).
 - Desde 04/12/2026 roda sozinho toda segunda às 11:00 e envia por e-mail (abaixo); a
   execução manual pelo atalho continua disponível a qualquer momento.
+
+### Gatilhos para o SDR (aba "Gatilhos SDR" e seção do e-mail)
+
+Por que ligar agora, com um fato público que o SDR pode citar na primeira frase. Cada linha
+traz o **fato**, a **fonte** e uma **abertura sugerida** montada só com o fato (nada sobre a
+Matera ou clientes). Mesmo corte das Contas da semana: fora S1/S2 e sistema cooperativo.
+
+| Gatilho | Fonte |
+|---|---|
+| Subiu de segmento (12 meses) — com o que muda na exigência prudencial | IF.data + `regulatorio.json` |
+| Pix indireto com base grande (≥ 100 mil chaves) | SPI + chaves Pix |
+| Onda de crédito — quem começou uma linha e quem tem perfil para começar | ranking de juros |
+| Cooperativa independente de porte (ativo ≥ R$ 300 mi) | IF.data + sistema cooperativo |
+| Pedido de licença em análise (ICP, sem PF e sem ativos virtuais) | processos de autorização |
+| Mudou de grupo (conglomerado/líder) ou de razão social | IF.data (2 trimestres) + cadastro |
+| Consolidação de cooperativas por sistema e UF (180 d) | cadastro — o BCB **não** publica quem incorporou quem |
+
+As Contas da semana ganharam **Ficha** (quem decide, porte, Pix/OF, crédito, sinais) e
+**Abertura sugerida**. O **calendário regulatório** (aba própria) cruza cada prazo do
+`regulatorio.json` com a base: quantas instituições ele afeta. O arquivo é mantido à mão;
+item sem norma e URL oficial é ignorado, prazo vencido sai sozinho e arquivo revisado há
+mais de 120 dias vira aviso.
 
 ### Envio por e-mail e execução automática (toda segunda às 11:00)
 
@@ -78,15 +102,17 @@ pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" --paths codi
   --hidden-import conglomerados_semente --hidden-import truststore ^
   --hidden-import pontuacao --hidden-import sistemas_coop --hidden-import ifdata_indicadores ^
   --hidden-import juros_modalidades --hidden-import openfinance_detalhe --hidden-import contratos ^
-  --hidden-import envio_email --hidden-import keyring ^
+  --hidden-import envio_email --hidden-import keyring --hidden-import gatilhos --hidden-import regulatorio ^
   codigo/atualizar_mapeamento_bacen.py
 ```
 
-Validação dos dados: `python codigo/testes_validacao.py` — 66 testes em 7 camadas
+Validação dos dados: `python codigo/testes_validacao.py` — 76 testes em 8 camadas
 (integridade, consistência entre abas, reverificação contra as APIs do BCB ao vivo, âncoras
 de mercado, caça a erros, cobertura das abas + pisos de preenchimento, e priorização —
 pontuação, contas da semana, série histórica e os indicadores novos reconferidos linha a
-linha no IF.data). Rode após qualquer mudança no gerador.
+linha no IF.data — e gatilhos para o SDR, fichas, aberturas e calendário regulatório). Rode
+após qualquer mudança no gerador; depois de mexer nos testes, rode também
+`codigo/ferramentas/verifica_mutacoes.py` (17 adulterações em 5 rodadas, todas têm de ser pegas).
 
 ### Ferramentas de manutenção (`codigo/ferramentas/`)
 

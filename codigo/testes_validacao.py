@@ -1299,6 +1299,218 @@ def main():
     teste("G11 contratos das fontes sem alarme grave nesta execução", not graves,
           f"{len(graves)}: {[g[:120] for g in graves[:2]]}")
 
+    # ================= H. GATILHOS PARA O SDR E CALENDÁRIO =================
+    print("--- H. Gatilhos para o SDR, fichas e calendário regulatório")
+    gat = le_aba(wb, "Gatilhos SDR") if "Gatilhos SDR" in wb.sheetnames else []
+    gat = [g for g in gat if g.get("Gatilho")]
+    import re as _reh
+    sistema_tipos = ("Banco Múltiplo Cooperativo", "Confederação de Serviços")
+
+    def fora_perfil(a):
+        sis = str(a.get("Sistema cooperativo") or "")
+        return (seg_de(a) in ("S1", "S2") or a["Tipo de entidade (BCB)"] in sistema_tipos
+                or a["Classe da cooperativa"] in ("Central", "Confederação")
+                or (a["Classe da cooperativa"] == "Singular" and sis and not sis.startswith("Nenhum")))
+
+    def numeros(txt):
+        return set(_reh.findall(r"\d[\d.]*\d|\d", str(txt or "")))
+
+    de_conta = [g for g in gat if g["Gatilho"] not in ("Pedido de licença em análise",
+                                                        "Consolidação de cooperativas (180 d)")]
+    # H1 — gatilho de conta aponta para a conta certa, no perfil, com a pontuação do produto
+    err = []
+    for g in de_conta:
+        a = aut_por_cnpj.get(str(g["CNPJ raiz"] or "").zfill(8))
+        if not a:
+            err.append((g["Conta"][:28], "fora da aba Autorizadas"))
+            continue
+        if (g["Conta"], g["Tipo"]) != (a["Nome"], a["Tipo de entidade (BCB)"]) or (g["UF"] or "") != (a["UF"] or ""):
+            err.append((g["Conta"][:28], "nome/tipo/UF diferente da aba Autorizadas"))
+        if fora_perfil(a):
+            err.append((g["Conta"][:28], "S1/S2 ou sistema cooperativo"))
+        if g["Pontuação"] != a.get(f"Score {g['Produto']}"):
+            err.append((g["Conta"][:28], f"pontuação {g['Pontuação']} != Score {g['Produto']}"))
+    teste(f"H1 gatilhos de conta ({len(de_conta)}) coerentes com a aba Autorizadas e no perfil",
+          not err, f"{len(err)}: {err[:3]}")
+
+    # H2 — Pix indireto: tipo no SPI e nº de chaves conferidos nas abas
+    tipo_spi = {str(p["CNPJ raiz"]).zfill(8): p["Tipo no SPI"] for p in pix if p["CNPJ raiz"]}
+    err = []
+    for g in [g for g in gat if g["Gatilho"] == "Pix indireto com base grande"]:
+        c = str(g["CNPJ raiz"]).zfill(8)
+        a = aut_por_cnpj.get(c) or {}
+        ch = a.get("Chaves Pix (qtd)") or 0
+        if tipo_spi.get(c) != "Indireto" or ch < 100000 or f"{ch:,.0f}".replace(",", ".") not in g["Fato"]:
+            err.append((g["Conta"][:28], f"SPI {tipo_spi.get(c)}, {ch} chaves"))
+    teste("H2 'Pix indireto com base grande' == aba do Pix (indireto, >= 100 mil chaves)", not err, str(err[:3]))
+
+    # H3 — subiu de segmento: é a migração MAIS RECENTE da conta, em até 12 meses, e é subida
+    mais_recente = {}
+    for m in sorted(mig, key=lambda m: m["Trimestre"], reverse=True):
+        mais_recente.setdefault(str(m["CNPJ raiz"]).zfill(8), m)
+    corte_12m = (data_planilha - dt.timedelta(days=365)).strftime("%Y-%m")
+    ordem_s = {"S1": 1, "S2": 2, "S3": 3, "S4": 4, "S5": 5}
+    err = []
+    for g in [g for g in gat if g["Gatilho"] == "Subiu de segmento"]:
+        m = _reh.search(r"passou de (S\d) para (S\d) no IF\.data \((\d{4}-\d{2})\)", g["Fato"])
+        mr = mais_recente.get(str(g["CNPJ raiz"]).zfill(8))
+        if not m or not mr or (mr["De"], mr["Para"], mr["Trimestre"]) != m.groups():
+            err.append((g["Conta"][:28], f"fato {m and m.groups()} vs migração {mr and (mr['De'], mr['Para'], mr['Trimestre'])}"))
+        elif m.group(3) < corte_12m or ordem_s[m.group(2)] >= ordem_s[m.group(1)]:
+            err.append((g["Conta"][:28], "não é subida nos últimos 12 meses"))
+    teste("H3 'Subiu de segmento' == migração mais recente da aba Migrações (12 meses)", not err, str(err[:3]))
+
+    # H4 — pedidos: existem na aba Em autorização, sem pessoa física e sem ativos virtuais
+    por_pe = {str(p["Nº do processo (PE)"]): p for p in proc}
+    err = []
+    for g in [g for g in gat if g["Gatilho"] == "Pedido de licença em análise"]:
+        pe = (_reh.search(r"\(PE (\d+)\)", g["Fato"]) or [None, None])[1]
+        p = por_pe.get(pe)
+        if (not p or p["Interessado"] != g["Conta"] or g["Conta"] == "Pessoa física (nome omitido)"
+                or "Ativos Virtuais" in str(p["Segmento pretendido"])):
+            err.append((str(g["Conta"])[:28], f"PE {pe}"))
+    teste("H4 pedidos em análise == aba Em autorização (sem PF, sem ativos virtuais)", not err, str(err[:3]))
+
+    # H5 — cooperativas de porte: singular, sem grande sistema, ativo >= R$ 300 mi (valor no fato)
+    err = []
+    for g in [g for g in gat if g["Gatilho"] == "Cooperativa independente de porte"]:
+        a = aut_por_cnpj.get(str(g["CNPJ raiz"]).zfill(8)) or {}
+        at = a.get("Ativo total (R$ mi)")
+        if (a.get("Classe da cooperativa") != "Singular" or not str(a.get("Sistema cooperativo") or "").startswith("Nenhum")
+                or not isinstance(at, (int, float)) or at < 300 or f"{at:,.0f}".replace(",", ".") not in g["Fato"]):
+            err.append((g["Conta"][:28], f"ativo {at}, sistema {a.get('Sistema cooperativo')}"))
+    teste("H5 cooperativas independentes de porte == colunas da aba Autorizadas", not err, str(err[:3]))
+
+    # H6 — ondas de crédito: quem 'começou' tem a modalidade como nova; quem tem 'perfil' não a
+    #      opera e opera a irmã citada
+    import unicodedata as _ud
+
+    def sem_acento(s):
+        return "".join(c for c in _ud.normalize("NFKD", str(s or "")) if not _ud.combining(c)).lower()
+    err = []
+    for g in [g for g in gat if g["Gatilho"].startswith("Onda de crédito")]:
+        trecho = _reh.match(r"Onda de crédito: (.+) \((começou|perfil para começar)\)", g["Gatilho"])
+        a = aut_por_cnpj.get(str(g["CNPJ raiz"]).zfill(8)) or {}
+        atuais = sem_acento(a.get("Modalidades de crédito (BCB)"))
+        novas = sem_acento(a.get("Modalidade de crédito nova (12 meses)"))
+        if not trecho:
+            err.append((g["Conta"][:28], "rótulo")); continue
+        alvo, tipo_o = trecho.groups()
+        if tipo_o == "começou" and alvo not in novas:
+            err.append((g["Conta"][:28], f"não tem {alvo} como nova"))
+        if tipo_o != "começou":
+            irma = (_reh.search(r"opera (.+?) mas não", g["Fato"]) or [None, ""])[1].split(", ")[0]
+            if alvo in atuais or not irma or irma not in atuais:
+                err.append((g["Conta"][:28], f"perfil: opera {alvo}? {alvo in atuais}; irmã '{irma}'? {irma in atuais}"))
+    teste("H6 ondas de crédito == modalidades da aba Autorizadas", not err, f"{len(err)}: {err[:3]}")
+
+    # H7 — mudança de grupo conferida AO VIVO nos dois trimestres do IF.data
+    grupo_g = [g for g in gat if g["Gatilho"] == "Mudou de grupo (IF.data)"]
+    if grupo_g:
+        a_, m_ = int(anomes[:4]), int(anomes[4:])
+        anterior_q = f"{a_ - 1}12" if m_ <= 3 else f"{a_}{m_ - 3:02d}"
+        try:
+            ant_q = {str(r["CodInst"]).zfill(8): r for r in fetch(
+                f"{OLINDA}/IFDATA/versao/v1/odata/IfDataCadastro(AnoMes=@AnoMes)",
+                {"@AnoMes": anterior_q, "$format": "json", "$top": 200000})["value"]
+                if r.get("Td") == "I" and str(r.get("CodInst") or "").isdigit()}
+            err = []
+            for g in grupo_g:
+                c = str(g["CNPJ raiz"]).zfill(8)
+                x, y = ant_q.get(c) or {}, ifd_por_cnpj8.get(c) or {}
+                if ((x.get("CodConglomeradoPrudencial") or "") == (y.get("CodConglomeradoPrudencial") or "")
+                        and (x.get("CnpjInstituicaoLider") or "") == (y.get("CnpjInstituicaoLider") or "")):
+                    err.append((g["Conta"][:28], "IF.data não mostra troca de grupo/líder"))
+            teste(f"H7 'Mudou de grupo' == IF.data ao vivo ({anterior_q} e {anomes})", not err, str(err[:3]))
+        except Exception as e:                              # noqa: BLE001
+            teste("H7 'Mudou de grupo' == IF.data ao vivo", False, f"fonte indisponível: {e.__class__.__name__}")
+    else:
+        teste("H7 'Mudou de grupo' == IF.data ao vivo", True, "nenhuma troca de grupo nesta execução")
+
+    # H8 — razão social e consolidação conferidas no histórico de estados gravados
+    nomes_hist = collections.defaultdict(set)
+    for p_est in sorted((PASTA / "historico").glob("estado-*.json")):
+        for k, v in json.loads(p_est.read_text(encoding="utf-8")).get("autorizadas", {}).items():
+            nomes_hist[k].add(v.get("nome"))
+    err = []
+    for g in [g for g in gat if g["Gatilho"] == "Mudou de razão social (180 d)"]:
+        antes = (_reh.search(r"\(antes: (.+)\)$", g["Fato"]) or [None, ""])[1]
+        if antes not in nomes_hist.get(str(g["CNPJ raiz"]).zfill(8), set()):
+            err.append((g["Conta"][:28], f"nome anterior '{antes[:25]}' não está no histórico"))
+    for g in [g for g in gat if g["Gatilho"] == "Consolidação de cooperativas (180 d)"]:
+        n = int(_reh.match(r"(\d+)", g["Conta"]).group(1))
+        if g["Fato"].count("(") != n:
+            err.append((g["Conta"][:28], "contagem diferente da lista de nomes"))
+    teste("H8 troca de razão social e consolidação conferidas no histórico do radar", not err, str(err[:3]))
+
+    # H9 — aberturas: começam com o fato ('Vi ...'), terminam em pergunta, não falam da Matera
+    #      nem de clientes, e todo número citado está no fato (gatilho) ou na conta (Contas)
+    contas_h = [c for c in le_aba(wb, "Contas da semana") if c.get("CNPJ raiz")] \
+        if "Contas da semana" in wb.sheetnames else []
+    err = []
+    for g in gat:
+        ab = str(g.get("Abertura sugerida") or "")
+        if not ab:
+            continue
+        if not ab.startswith("Vi ") or not ab.endswith("?") or _reh.search(r"Matera|cliente", ab):
+            err.append((str(g["Conta"])[:28], "formato da abertura"))
+        sobra = numeros(ab) - numeros(g["Fato"]) - numeros(g["Conta"])
+        if sobra:
+            err.append((str(g["Conta"])[:28], f"número(s) fora do fato: {sorted(sobra)}"))
+    for c in contas_h:
+        ab = str(c.get("Abertura sugerida") or "")
+        a = aut_por_cnpj.get(str(c["CNPJ raiz"]).zfill(8)) or {}
+        m = _reh.search(r"cresceu (\d+)% em 12 meses", ab)
+        if m and (not isinstance(a.get("Carteira YoY (%)"), (int, float)) or abs(a["Carteira YoY (%)"] - int(m.group(1))) > 0.51):
+            err.append((c["Conta"][:28], f"crescimento {m.group(1)}% vs {a.get('Carteira YoY (%)')}"))
+        f = str(c.get("Ficha") or "")
+        for rx, col in ((r"ativo R\$ ([\d.]+) mi", "Ativo total (R$ mi)"), (r"carteira R\$ ([\d.]+) mi", "Carteira de crédito (R$ mi)"),
+                        (r"([\d.]+) chaves", "Chaves Pix (qtd)")):
+            mm = _reh.search(rx, f)
+            if mm and (not isinstance(a.get(col), (int, float)) or int(mm.group(1).replace(".", "")) != round(a[col])):
+                err.append((c["Conta"][:28], f"ficha: {mm.group(0)} vs {a.get(col)}"))
+    teste(f"H9 aberturas e fichas só com fatos da planilha ({sum(1 for g in gat if g.get('Abertura sugerida'))} aberturas)",
+          not err, f"{len(err)}: {err[:3]}")
+
+    # H10 — calendário: prazo futuro, fonte oficial e público afetado recalculado aqui
+    cal = le_aba(wb, "Calendário regulatório") if "Calendário regulatório" in wb.sheetnames else []
+    cal = [c for c in cal if c.get("Prazo")]
+    reg_json = PASTA / "codigo" / "regulatorio.json"
+    if cal:
+        regras = {(r["tema"], r["obrigacao"]): r for r in json.loads(reg_json.read_text(encoding="utf-8-sig"))["calendario"]}
+        oficiais = ("bcb.gov.br", "planalto.gov.br", "gov.br", "openfinancebrasil.org.br")
+        err = []
+        for c in cal:
+            prazo = dt.datetime.strptime(c["Prazo"], "%d/%m/%Y").date()
+            dominio = _reh.sub(r"^https://(www\.)?", "", str(c["Fonte"])).split("/")[0]
+            if prazo < data_planilha:
+                err.append((c["Tema"], "prazo vencido"))
+            if not any(dominio == d or dominio.endswith("." + d) for d in oficiais):
+                err.append((c["Tema"], f"fonte não oficial: {dominio}"))
+            r = regras.get((c["Tema"], c["Obrigação"]))
+            if not r:
+                err.append((c["Tema"], "não está no regulatorio.json")); continue
+            if (r.get("alcance") == "total") != (c["Alcance"] == "todas do recorte"):
+                err.append((c["Tema"], "alcance diferente do regulatorio.json"))
+            ap = r.get("aplica_a") or {}
+
+            def vale(a):
+                return ((not ap.get("tipos") or a["Tipo de entidade (BCB)"] in ap["tipos"])
+                        and (not ap.get("segmentos") or seg_de(a) in ap["segmentos"])
+                        and (ap.get("condicao") != "participa_pix" or bool(a["Participa do Pix"]))
+                        and (ap.get("condicao") != "open_finance" or a["Open Finance"] == "Sim"))
+            if sum(1 for a in aut if vale(a)) != c["Instituições no recorte"]:
+                err.append((c["Tema"], "público afetado não fecha com a aba Autorizadas"))
+        teste(f"H10 calendário regulatório ({len(cal)} prazos): futuro, fonte oficial, público recalculado",
+              not err, str(err[:3]))
+    else:
+        futuros = 0
+        if reg_json.exists():
+            futuros = sum(1 for r in json.loads(reg_json.read_text(encoding="utf-8-sig")).get("calendario", [])
+                          if str(r.get("prazo", "")) >= data_planilha.isoformat())
+        teste("H10 calendário regulatório: nenhum prazo futuro do regulatorio.json sumiu da aba",
+              futuros == 0, f"{futuros} prazo(s) futuro(s) no regulatorio.json não apareceram na aba")
+
     # ================= RESUMO =================
     total = len(RESULTADOS)
     falhas = [r for r in RESULTADOS if not r[1]]

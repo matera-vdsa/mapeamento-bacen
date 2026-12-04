@@ -98,6 +98,27 @@ def _adultera(rodada, xlsx, txt):
                 row[col["Porquê"]].value = str(v(row, "Porquê")) + "; recém-autorizada ou começando a operar"
                 break
         alvos = [("F2", "fila de autorização 999 no resumo"), ("G1", "'recém-autorizada' sem evento")]
+    elif rodada == 5:                          # gatilhos para o SDR
+        gs = wb["Gatilhos SDR"]
+        gcol = {c.value: i for i, c in enumerate(gs[1])}
+        feitos = set()
+        for row in gs.iter_rows(min_row=2):
+            g, fato = row[gcol["Gatilho"]].value, str(row[gcol["Fato"]].value or "")
+            if g == "Pix indireto com base grande" and "pix" not in feitos:
+                row[gcol["Fato"]].value = re.sub(r"com [\d.]+ chaves", "com 1.234.567 chaves", fato)
+                feitos.add("pix")
+            elif g == "Subiu de segmento" and "seg" not in feitos:
+                row[gcol["Fato"]].value = re.sub(r"passou de S\d para S\d", "passou de S5 para S3", fato)
+                feitos.add("seg")
+            elif g == "Pedido de licença em análise" and "pe" not in feitos:
+                row[gcol["Fato"]].value = re.sub(r"\(PE \d+\)", "(PE 1)", fato)
+                feitos.add("pe")
+            elif row[gcol["Abertura sugerida"]].value and "ab" not in feitos and g.startswith("Onda"):
+                row[gcol["Abertura sugerida"]].value = str(row[gcol["Abertura sugerida"]].value).replace(
+                    "Vi ", "Vi que vocês têm 987 mil clientes e ", 1)
+                feitos.add("ab")
+        alvos = [("H2", "chaves Pix trocadas no fato"), ("H3", "segmento trocado no fato"),
+                 ("H4", "pedido com PE inexistente"), ("H9", "número inventado na abertura")]
     else:
         def extra(s):
             i = s.index("PARA AÇÃO") if "PARA AÇÃO" in s else s.index("Na planilha")
@@ -123,7 +144,7 @@ def main():
     escapou = []
     try:
         resultados = []
-        for par in ((1, 2), (3, 4)):           # 2 de cada vez: não sobrecarregar as APIs do BCB
+        for par in ((1, 2), (3, 4), (5,)):     # 2 de cada vez: não sobrecarregar as APIs do BCB
             procs = []
             for rodada in par:
                 dst, xlsx, txt = _prepara(raiz, f"r{rodada}")

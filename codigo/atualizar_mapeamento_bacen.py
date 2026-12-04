@@ -44,6 +44,8 @@ import requests
 # só embute no .exe o que enxerga como import.
 import contratos
 import envio_email
+import gatilhos
+import regulatorio
 import ifdata_indicadores
 import juros_modalidades
 import openfinance_detalhe
@@ -498,6 +500,11 @@ def _quarters_desde(inicio, hoje):
         if mes > 12:
             mes, ano = 3, ano + 1
     return out
+
+
+def _tri_anterior(anomes):
+    a, m = int(anomes[:4]), int(anomes[4:])
+    return f"{a - 1}12" if m <= 3 else f"{a}{m - 3:02d}"
 
 
 def _fetch_ifdata_cadastro(anomes):
@@ -2437,7 +2444,7 @@ def _delta(atual, antes):
 
 def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, contas=None,
                    linhas_aut=None, melhor_por_cnpj=None, estado=None, anterior=None,
-                   sistema_de=None, pontuacao_suspensa=""):
+                   sistema_de=None, pontuacao_suspensa="", gatilhos_sdr=None, calendario=None):
     """Resumo para colar no Teams, para ser lido em 2 minutos.
 
     Antes era uma lista corrida por categoria técnica: 280 linhas em 30/11/2026, com os
@@ -2538,6 +2545,28 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
                      f"{c['Produto sugerido']} {c['Pontuação']}")
             L.append(f"      {c['Por que agora']}")
             L.append(f"      Gancho: {c['Gancho de abordagem']}")
+        L.append("")
+
+    # ---- GATILHOS: por que ligar agora (fato + fonte + abertura na aba Gatilhos SDR)
+    if gatilhos_sdr:
+        por_tipo = OrderedDict()
+        for g in gatilhos_sdr:
+            por_tipo.setdefault(g["Gatilho"], []).append(g)
+        L.append("GATILHOS PARA PROSPECÇÃO (fato, fonte e abertura sugerida na aba Gatilhos SDR)")
+        for tipo_g, itens in por_tipo.items():
+            nomes = ", ".join(_curto(i["Conta"]) for i in itens[:3])
+            L.append(f"  • {tipo_g}: {len(itens)} — {nomes}{' …' if len(itens) > 3 else ''}")
+        L.append("")
+    # só confiança alta no e-mail (data calculada ou alcance incerto fica na aba)
+    proximos = [c for c in (calendario or []) if c["Confiança"] == "alta"
+                and c["Dias até o prazo"] <= 365][:4]
+    if proximos:
+        L.append("PRÓXIMOS PRAZOS REGULATÓRIOS (confira na norma antes de usar)")
+        for c in proximos:
+            teto = "" if c["Alcance"] == "todas do recorte" else "até "
+            L.append(f"  • {c['Prazo']} — {c['Tema']}: {c['Obrigação']} — {teto}"
+                     f"{_br(c['No recorte, fora de S1/S2 e de sistema cooperativo'])} instituições no "
+                     f"perfil ({c['Produto Matera']}; {c['Norma']})")
         L.append("")
 
     # ---- PARA AÇÃO: uma linha por instituição do ICP, agrupada pelo produto mais aderente
@@ -2716,7 +2745,7 @@ _PALAVRAS_GENERICAS_GRUPO = {
 
 def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes,
                       migracoes, novidades, fila, meta, contas=None, serie=None,
-                      contas_vazio=""):
+                      contas_vazio="", gatilhos_sdr=None, calendario=None):
     """Dashboard estático auto-contido (sem internet, sem servidor) — abre no navegador."""
     esc = html_mod.escape
     contas, serie = contas or [], serie or []
@@ -2795,6 +2824,16 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
     notas_serie = "".join(f"<p class='vazio'>* {esc(s['Execução'])}: {esc(s['Nota de método'])}</p>"
                           for s in ultimas if s.get("Nota de método"))
     th_serie = "".join(f"<th>{esc(k)}</th>" for k in cols_serie)
+    cont_g = {}
+    for g in gatilhos_sdr or []:
+        cont_g[g["Gatilho"]] = cont_g.get(g["Gatilho"], 0) + 1
+    gat_html = barras(sorted(cont_g.items(), key=lambda x: -x[1]), cor="#461CDC")
+    prazos_html = "".join(
+        f"<tr><td class='c'>{esc(c['Prazo'])}</td><td>{esc(c['Tema'])}: {esc(c['Obrigação'])}</td>"
+        f"<td class='c'>{'' if c['Alcance'] == 'todas do recorte' else 'até '}"
+        f"{c['No recorte, fora de S1/S2 e de sistema cooperativo']}</td>"
+        f"<td>{esc(c['Norma'])}</td></tr>" for c in (calendario or [])[:6]) or \
+        "<tr><td colspan='4'>sem prazos no regulatorio.json</td></tr>"
     kpis =[("Autorizadas", len(autorizadas)), ("Em autorização", len(proc)),
             ("Participantes Pix", len(pix_linhas)), ("Open Finance", len(of_linhas)),
             ("Regimes especiais", len(regimes)),
@@ -2880,6 +2919,10 @@ chaves Pix {meta['db_chaves']} · fonte: dados abertos BCB</p></header>
 <div class="card full"><h2>Contas da semana — por onde começar</h2>
 <table><tr><th>Conta</th><th>Produto</th><th>Pontos</th><th>Por que agora</th><th>Gancho</th></tr>{contas_html}</table>
 <p class='vazio'>Pontuação é heurística de marketing (pontuacao.py), não dado do BCB.</p></div>
+<div class="card"><h2>Gatilhos para prospecção (aba Gatilhos SDR)</h2>{gat_html}</div>
+<div class="card"><h2>Próximos prazos regulatórios</h2>
+<table><tr><th>Prazo</th><th>Obrigação</th><th>No perfil</th><th>Norma</th></tr>{prazos_html}</table>
+<p class='vazio'>Confira na norma antes de usar. Fonte de cada item na aba Calendário regulatório.</p></div>
 <div class="card full"><h2>Mercado em movimento — execuções do radar</h2>
 <table><tr>{th_serie}</tr>{serie_html}</table>{notas_serie}</div>
 <div class="card full"><h2>Novidades desde a última execução</h2>
@@ -3016,6 +3059,21 @@ DICIONARIO = (
        ("Contas da semana", "aba própria",
         "Até 10 contas com evento nos últimos 90 dias e pontuação >= 40, fora S1/S2 e entidades "
         "de sistema cooperativo; o evento mais recente vem primeiro"),
+       ("Gatilhos SDR", "aba própria",
+        "Por que ligar agora: uma linha por conta e gatilho, com o FATO, a FONTE e uma abertura "
+        "sugerida montada só com o fato. Mesmo corte das Contas da semana (fora S1/S2 e sistema "
+        "cooperativo). Gatilhos: subiu de segmento, Pix indireto com base grande, onda de crédito, "
+        "cooperativa independente de porte, pedido de licença em análise, mudança de grupo ou de "
+        "razão social e consolidação de cooperativas"),
+       ("Gatilhos SDR", "Consolidação de cooperativas (180 d)",
+        "Saídas do cadastro por sistema e UF. O BCB não publica quem incorporou quem: a "
+        "incorporadora costuma ser do mesmo sistema e região, mas é preciso confirmar"),
+       ("Contas da semana", "Ficha / Abertura sugerida",
+        "Ficha: quem decide, porte, Pix/Open Finance, crédito e sinais, em 5 linhas. Abertura: "
+        "primeira frase do SDR, com o fato e a fonte; nada sobre a Matera ou sobre clientes"),
+       ("Calendário regulatório", "aba própria",
+        "Prazos regulatórios futuros do regulatorio.json (curado à mão, com norma e URL oficial), "
+        "cruzados com a base: quantas instituições cada prazo afeta. Confira na norma antes de usar"),
        ("Série histórica", "aba própria",
         "Uma linha por execução gravada do radar. 'Nota de método' marca quando o RADAR mudou a "
         "forma de ler uma fonte — salto nessa linha não é movimento de mercado")]
@@ -3077,6 +3135,10 @@ def escreve_excel(caminho, abas, metadados):
             cell.alignment = Alignment(vertical="center")
         for l in linhas:
             ws.append([limpa(l[c]) for c in cols])
+        if "Ficha" in cols:                  # a ficha tem 5 linhas na mesma célula
+            j_ficha = cols.index("Ficha") + 1
+            for i in range(2, ws.max_row + 1):
+                ws.cell(row=i, column=j_ficha).alignment = Alignment(wrap_text=True, vertical="top")
         for j, c in enumerate(cols, 1):
             if c in COLS_MOEDA or c in COLS_INTEIRO:
                 fmt = "#,##0" if c in COLS_INTEIRO else "#,##0.0"
@@ -3098,10 +3160,16 @@ def escreve_excel(caminho, abas, metadados):
     aba("Visão geral", abas["visao"], {"Bloco": 45, "Indicador": 60, "Valor": 16})
     aba("Contas da semana", abas.get("contas") or [],
         {"Conta": 45, "Tipo": 30, "Por que agora": 55, "Gancho de abordagem": 60,
-         "Por que este produto": 80, "Site": 30},
+         "Por que este produto": 80, "Site": 30, "Ficha": 70, "Abertura sugerida": 80},
         vazio=abas.get("contas_vazio") or
               "Nenhuma conta com evento nos últimos 90 dias e pontuação mínima nesta execução "
               "(ver colunas 'Pontuação' e 'Eventos recentes' na aba Autorizadas).")
+    aba("Gatilhos SDR", abas.get("gatilhos") or [],
+        {"Gatilho": 38, "Conta": 45, "Fato": 80, "Fonte": 55, "Abertura sugerida": 80, "Site": 30},
+        vazio="Nenhum gatilho nesta execução (ou fontes com problema — ver Leia-me).")
+    aba("Calendário regulatório", abas.get("calendario") or [],
+        {"Tema": 22, "Obrigação": 70, "Aplica a": 50, "Norma": 30, "Fonte": 60, "Nota": 50},
+        vazio=abas.get("calendario_vazio"))
     aba("Autorizadas", abas["autorizadas"],
         {"Nome": 55, "Site": 35, "E-mail": 32, "Porquê": 70, "Eventos recentes (180 d)": 50,
          "Modalidades de crédito (BCB)": 60, "OF APIs-chave": 60, "Nível dos indicadores": 30})
@@ -3261,6 +3329,9 @@ def main():
         f_valores = ex.submit(coleta_valores, db_ifdata)
         f_migracoes = ex.submit(coleta_migracoes, hoje, db_ifdata)
         f_ind = ex.submit(coleta_indicadores_ifdata, db_ifdata)
+        # trimestre anterior do cadastro: troca de conglomerado/líder (gatilho de mudança de grupo)
+        f_ifd_ant = (ex.submit(_fetch_ifdata_cadastro, _tri_anterior(db_ifdata))
+                     if db_ifdata != "indisponível" else None)
 
         coops = f_coops.result()
         processos, db_processos = f_processos.result()
@@ -3274,6 +3345,7 @@ def main():
         migracoes = f_migracoes.result()
         cresc = f_cresc.result()
         ind_atual, ind_ano_ant = f_ind.result()
+        ifd_ant_rows = (f_ifd_ant.result() if f_ifd_ant else None) or []
         juros_atuais, juros_novas, _juros_info = f_juros.result()
 
 
@@ -3421,11 +3493,51 @@ def main():
     serie = serie_historica(estados, replay, sistema_de=sistema_de)
     melhor = {c: pontuacao.melhor_produto(sc)[:2] for c, sc in scores.items()}
 
+    # gatilhos para o SDR: fato + fonte + abertura sugerida. Os que dependem de segmento,
+    # porte e conglomerado só saem com o IF.data sadio (mesma regra da pontuação).
+    regs, probs_reg = regulatorio.carrega(OUT_DIR / "codigo" / "regulatorio.json")
+    for p in probs_reg:
+        aviso(p)
+    idade_reg = regulatorio.dias_desde_revisao(regs, hoje)
+    if regs and isinstance(idade_reg, int) and idade_reg > regulatorio.DIAS_PARA_REVISAR:
+        aviso(f"regulatorio.json revisado há {idade_reg} dias — confira se surgiram prazos novos "
+              f"antes de usar o calendário regulatório.")
+    por_cnpj_aut = {l["CNPJ raiz"]: l for l in autorizadas if l["CNPJ raiz"]}
+    periodos = (_juros_info or {}).get("periodos_recentes") or []
+    periodo_juros = (f"semanas de {min(p['inicio'] for p in periodos)} a {max(p['fim'] for p in periodos)}"
+                     if periodos else "semanas mais recentes")
+    gat = []
+    if not suspensa:
+        gat += gatilhos.subiu_de_segmento(autorizadas, migracoes, hoje, regulatorio.regras_segmento(regs),
+                                          regulatorio.tipos_regulados(regs))
+        gat += gatilhos.cooperativas_de_porte(autorizadas, db_ifdata)
+        if fontes_ok.get("ifdata") and ifd_ant_rows:
+            ifd_ant = {str(r["CodInst"]).zfill(8): r for r in ifd_ant_rows
+                       if r.get("Td") == "I" and str(r.get("CodInst") or "").isdigit()}
+            gat += gatilhos.mudanca_de_grupo(
+                autorizadas, por_cnpj8, ifd_ant, nomes_congl, db_ifdata, _tri_anterior(db_ifdata),
+                eventos_janela(replay, hoje, 180, categorias=("Mudou de razão social",)))
+        if SAUDE.get("pix", True) and pix_rows:
+            gat += gatilhos.pix_indireto_grande(autorizadas, pix_map, db_pix, db_chaves)
+        if SAUDE.get("juros"):
+            gat += gatilhos.ondas_de_credito(autorizadas, juros_atuais, juros_novas, periodo_juros)
+    if SAUDE.get("processos", True) and processos:
+        ligados = pedidos_com_nome_de_licenciada(
+            [{"Item": p.get("NomeInteressado") or ""} for p in processos if not _eh_pessoa_fisica(p)], estado)
+        gat += gatilhos.pedidos_em_analise(processos, estados, _eh_icp, fit_matera, _nome_interessado,
+                                           _eh_pessoa_fisica, ligados, db_processos, SEGMENTO_SPSAV)
+    if fontes_ok.get("entidades") and fontes_ok.get("ativas"):
+        gat += gatilhos.consolidacao_cooperativas(estados, hoje, set(estado["autorizadas"]), sistema_de)
+    contas = gatilhos.enriquece_contas(contas, por_cnpj_aut, eventos_por_cnpj, db_ifdata,
+                                       cfg_num("crescimento_maximo_plausivel_pct", 10, 100000))
+    calend = regulatorio.calendario(autorizadas, hoje, regs) if regs else []
+
     REL_DIR.mkdir(exist_ok=True)
     escreve_resumo(REL_DIR / f"novidades-{hoje.isoformat()}.txt", novidades, hoje,
                    anterior_data=(anterior or {}).get("data", ""), serie=serie, contas=contas,
                    linhas_aut=autorizadas, melhor_por_cnpj=melhor, estado=estado,
-                   anterior=anterior, sistema_de=sistema_de, pontuacao_suspensa=suspensa)
+                   anterior=anterior, sistema_de=sistema_de, pontuacao_suspensa=suspensa,
+                   gatilhos_sdr=gat, calendario=calend)
 
     meta = {
         "gerado_em": dt.datetime.now().strftime("%d/%m/%Y %H:%M"),
@@ -3443,6 +3555,10 @@ def main():
     escreve_excel(saida, {
         "visao": visao, "autorizadas": autorizadas, "novidades": novidades,
         "contas": contas, "serie": serie, "contas_vazio": contas_vazio,
+        "gatilhos": gat, "calendario": calend,
+        "calendario_vazio": ("regulatorio.json não encontrado na pasta codigo\\ — o calendário "
+                             "regulatório fica de fora." if regs is None else
+                             "Nenhum prazo regulatório futuro no regulatorio.json."),
         "processos": proc, "fila": fila, "conglomerados": conglomerados,
         "migracoes": migracoes, "pix": pix_linhas, "openfinance": of_linhas,
         "regimes": regimes, "coops": coop_linhas, "seg_oficial": seg_oficial,
@@ -3451,7 +3567,7 @@ def main():
     dash = OUT_DIR / "dashboard-bacen.html"
     escreve_dashboard(dash, autorizadas, proc, pix_linhas, of_linhas, regimes,
                       migracoes, novidades, fila, meta, contas=contas, serie=serie,
-                      contas_vazio=contas_vazio)
+                      contas_vazio=contas_vazio, gatilhos_sdr=gat, calendario=calend)
 
     pasta_compartilhada = CONFIG.get("pasta_compartilhada") or ""
     if not isinstance(pasta_compartilhada, str):

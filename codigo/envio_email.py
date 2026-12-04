@@ -26,8 +26,8 @@ CAMPOS = ("Para", "Cc", "Cco", "Operador")
 TIMEOUT_SMTP = 60
 ROXO, VERDE, PRETO, CINZA, FUNDO = "#461CDC", "#6BFF50", "#000023", "#5f6470", "#f4f5f9"
 _EMAIL = re.compile(r"^[^@\s<>\"',;]+@[^@\s<>\"',;]+\.[A-Za-z]{2,}$")
-SECOES = ("EM NÚMEROS", "CONTAS DA SEMANA", "PARA AÇÃO", "TENDÊNCIA E PAUTA",
-          "CONSOLIDAÇÃO E SAÍDAS")
+SECOES = ("EM NÚMEROS", "CONTAS DA SEMANA", "GATILHOS PARA PROSPECÇÃO",
+          "PRÓXIMOS PRAZOS REGULATÓRIOS", "PARA AÇÃO", "TENDÊNCIA E PAUTA", "CONSOLIDAÇÃO E SAÍDAS")
 
 
 # ---------------------------------------------------------------------------- conta e lista
@@ -126,7 +126,7 @@ def _tabela_contas(contas, data_ref):
     cel = f"padding:8px 10px;border-bottom:1px solid #e3e5ee;vertical-align:top;font-size:13px"
     cab = "".join(f"<th style='{cel};text-align:left;color:{ROXO};font-size:11px;"
                   f"text-transform:uppercase'>{t}</th>"
-                  for t in ("#", "Conta", "Produto", "Por que agora", "Gancho de abordagem"))
+                  for t in ("#", "Conta", "Produto", "Por que agora", "Abertura sugerida"))
     corpo = []
     for i, c in enumerate(contas, 1):
         novo = data_ref and data_ref in str(c.get("Por que agora") or "")
@@ -138,7 +138,7 @@ def _tabela_contas(contas, data_ref):
             f"<td style='{cel};white-space:nowrap'><b>{_e(c.get('Produto sugerido'))}</b><br>"
             f"<span style='color:{CINZA};font-size:12px'>{_e(c.get('Pontuação'))} pontos</span></td>"
             f"<td style='{cel}'>{_e(c.get('Por que agora'))}</td>"
-            f"<td style='{cel}'>{_e(c.get('Gancho de abordagem'))}</td></tr>")
+            f"<td style='{cel}'>{_e(c.get('Abertura sugerida') or c.get('Gancho de abordagem'))}</td></tr>")
     return (f"<table role='presentation' cellspacing='0' cellpadding='0' width='100%' "
             f"style='border-collapse:collapse'><tr>{cab}</tr>{''.join(corpo)}</table>"
             f"<p style='color:{CINZA};font-size:12px'>★ = sinal novo desde a última execução. "
