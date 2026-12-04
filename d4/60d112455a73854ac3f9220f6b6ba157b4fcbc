@@ -1,0 +1,44 @@
+codigo/regulatorio.py
+  s_9520d7d2961fd4::t_00910929d49eea 1-127
+codigo/ferramentas/verifica_mutacoes.py
+  s_9520d7d2961fd4::t_43526f2a750de9 147
+  s_9520d7d2961fd4::t_1e9381fe368467 101-121
+codigo/gatilhos.py
+  s_9520d7d2961fd4::t_00910929d49eea 125,144-150,152-153
+  s_9520d7d2961fd4::t_25672b31501bdf 151
+  s_9520d7d2961fd4::t_c5aa6ef4656e8b 1-70,87-124,126-143,154-208,210-271,274-397,400-438,441-445,448-453
+  s_9520d7d2961fd4::t_2f056ceabbc7d2 71-86,209,272-273,398-399,439-440,446-447
+codigo/atualizar_mapeamento_bacen.py
+  s_9520d7d2961fd4::t_00910929d49eea 2560-2571,2748,2827-2836,2922-2925,3062-3076,3138-3141,3163,3167-3172,3332-3334,3348,3496-3512
+  s_9520d7d2961fd4::t_8ddfeae6539703 3527
+  s_9520d7d2961fd4::t_ed3158f3cc9836 47-48,505-509,2447,2550-2559,3513-3526,3528-3534,3539-3540,3558-3561,3570
+README.md
+  s_9520d7d2961fd4::t_1d0ade33d596e6 25-26
+  s_9520d7d2961fd4::t_35bb4bad915d3d 113-115
+  s_9520d7d2961fd4::t_2ead0e4fc97b00 105
+  s_9520d7d2961fd4::t_ce2e920040a364 50-71
+  s_9520d7d2961fd4::t_720b8b225d4168 109
+codigo/testes_validacao.py
+  s_9520d7d2961fd4::t_00910929d49eea 1493-1502
+  s_9520d7d2961fd4::t_389dd5b9b46bec 1302-1492,1503-1513
+codigo/regulatorio.json
+  s_9520d7d2961fd4::t_8d5c1306e31648 1-873
+codigo/envio_email.py
+  s_9520d7d2961fd4::t_9891577463daca 29-30,129,141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d460d112455a73854ac3f9220f6b6ba157b4fcbc",
+  "prompts": {},
+  "sessions": {
+    "s_9520d7d2961fd4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "222ab8f3-3b15-49da-a9a1-77cb060e0920",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Vitor da Silva Ammari <vitor.ammari@matera.com>"
+    }
+  }
+}
