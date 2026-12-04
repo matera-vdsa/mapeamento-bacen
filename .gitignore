@@ -20,3 +20,6 @@ dist/
 *.pdf
 ~$*
 __pycache__/
+
+# contatos do envio por e-mail (Nome | E-mail | Campo)
+destinatarios.xlsx

@@ -35,6 +35,7 @@ import sys
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import requests
@@ -42,6 +43,7 @@ import requests
 # Módulos do próprio radar (mesma pasta). Import estático de propósito: o PyInstaller
 # só embute no .exe o que enxerga como import.
 import contratos
+import envio_email
 import ifdata_indicadores
 import juros_modalidades
 import openfinance_detalhe
@@ -109,6 +111,10 @@ CONFIG_PADRAO = {
     "_ajuda_dias_defasagem_alerta": "Defasagem máxima aceitável, em dias, entre a data-base "
                                     "de cada fonte e hoje. Acima disso o radar avisa que o "
                                     "dado está velho.",
+    "conta_ses": "",
+    "_ajuda_conta_ses": "Arquivo ses_conta.txt do clipping (conta do Amazon SES usada no envio "
+                        "por e-mail). Vazio = Documents\\matera-clipping\\ses_conta.txt. A senha "
+                        "fica no Cofre de Credenciais do Windows, nunca aqui.",
 }
 
 
@@ -3495,11 +3501,154 @@ def main():
     print(f"   Contas da semana: {len(contas)} (aba 'Contas da semana')")
     if AVISOS:
         print(f"   ATENCAO: {len(AVISOS)} aviso(s) — ver aba Leia-me.")
+    return {"planilha": saida, "contas": len(contas), "suspensa": suspensa,
+            "fontes_com_problema": sorted(f for f, ok in fontes_ok.items() if not ok),
+            "avisos": list(AVISOS)}
+
+
+# ---------------------------------------------------------------- execução agendada e e-mail
+
+NOME_TAREFA = "Radar BACEN Semanal"
+HORARIO_AGENDADO = "11:00"         # segunda; o clipping roda às 10:00
+ROTULO_FONTE = {
+    "seg_oficial": "lista oficial de segmentação", "ifdata": "IF.data", "processos":
+    "processos de autorização", "pix": "participantes do Pix", "openfinance": "Open Finance",
+    "chaves": "chaves Pix", "contatos": "contatos (site/e-mail)", "valores": "valores do IF.data",
+    "entidades": "cadastro de entidades", "ativas": "cadastro de autorizadas",
+    "juros": "taxas de juros", "indicadores": "indicadores do IF.data",
+    "cooperativas": "cadastro de cooperativas",
+}
+
+
+@contextmanager
+def trava_execucao(espera_max=900):
+    """Uma execução por vez: a manual e a agendada gravam o mesmo histórico. Se uma já estiver
+    rodando, a outra espera até 15 min."""
+    HIST_DIR.mkdir(exist_ok=True)
+    arq = open(HIST_DIR / ".execucao.trava", "a+b")
+    try:
+        import msvcrt
+    except ImportError:                      # fora do Windows: sem trava
+        msvcrt = None
+    inicio = time.time()
+    while msvcrt:
+        try:
+            arq.seek(0)
+            msvcrt.locking(arq.fileno(), msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            if time.time() - inicio > espera_max:
+                arq.close()
+                raise SystemExit("Outra execução do Radar BACEN está em andamento há mais de "
+                                 "15 minutos — tente de novo mais tarde.")
+            time.sleep(10)
+    try:
+        yield
+    finally:
+        if msvcrt:
+            try:
+                arq.seek(0)
+                msvcrt.locking(arq.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        arq.close()
+
+
+def _conta_ses():
+    return (CONFIG.get("conta_ses") or "").strip() or envio_email.conta_ses_padrao()
+
+
+def executa_agendado():
+    """Toda segunda: roda o radar e envia o e-mail. Semana com fonte com problema (ou com a
+    pontuação suspensa) vai SÓ para o Operador, com o motivo; execução que falhou vira
+    alerta para o Operador. Tudo fica em historico\\execucoes-agendadas.log."""
+    global CONFIG
+    HIST_DIR.mkdir(exist_ok=True)
+    log = open(HIST_DIR / "execucoes-agendadas.log", "a", encoding="utf-8", errors="replace")
+    sys.stdout = sys.stderr = log           # roda sem janela: o log é o único registro
+    print(f"\n===== Execução agendada {dt.datetime.now().strftime('%d/%m/%Y %H:%M')} =====")
+    try:
+        with trava_execucao():
+            resultado = main()
+    except BaseException as e:              # noqa: BLE001 - inclusive SystemExit do gerador
+        import traceback
+        traceback.print_exc()
+        CONFIG = CONFIG or carrega_config()
+        causa = str(e) if isinstance(e, SystemExit) else f"{e.__class__.__name__}: {e}"
+        linhas = [f"Motivo: {causa}",
+                  "Nada foi enviado ao time nesta segunda. Rode pelo atalho mais tarde; se "
+                  "persistir, mostre esta mensagem a quem mantém o radar."]
+        if FALHAS_REDE:
+            linhas.insert(1, "Rede: " + "; ".join(f"{h}: {c}" for h, c in sorted(FALHAS_REDE.items())))
+        ok, msg = envio_email.alerta_operador(OUT_DIR, _conta_ses(),
+                                              "A execução agendada do Radar BACEN falhou", linhas)
+        print(f"Alerta ao Operador: {msg}")
+        log.flush()
+        return 1
+    problemas = [ROTULO_FONTE.get(f, f) for f in resultado["fontes_com_problema"]]
+    motivos = ([f"fonte com problema: {', '.join(problemas)}"] if problemas else []) + \
+              ([f"pontuação suspensa ({resultado['suspensa']})"] if resultado["suspensa"] else [])
+    ok, msg = envio_email.envia_radar(OUT_DIR, _conta_ses(), so_operador=bool(motivos),
+                                      motivo="; ".join(motivos))
+    print(("Só para o Operador — " + "; ".join(motivos) + ". " if motivos else "") + msg)
+    log.flush()
+    return 0 if ok else 2
+
+
+def envia_manual(teste=False, simular=False):
+    """--enviar: a última planilha para a lista (ex.: depois de conferir uma semana que ficou
+    só com o Operador). --testar-email: só para o Operador. --simular: monta e não envia."""
+    global CONFIG
+    CONFIG = carrega_config()
+    ok, msg = envio_email.envia_radar(OUT_DIR, _conta_ses(), so_operador=teste, teste=teste,
+                                      simular=simular)
+    print(msg)
+    return 0 if ok else 1
+
+
+def agenda(remover=False):
+    """--agendar / --desagendar: a tarefa semanal no Agendador do Windows."""
+    import subprocess
+    if remover:
+        r = subprocess.run(["schtasks", "/Delete", "/F", "/TN", NOME_TAREFA],
+                           capture_output=True, text=True)
+        print(f"{NOME_TAREFA}: {'removida' if r.returncode == 0 else 'não encontrada'}")
+        return 0
+    if getattr(sys, "frozen", False):
+        comando = f'"{sys.executable}" --agendado'
+    else:
+        py = Path(sys.executable)
+        pyw = py.with_name("pythonw.exe")     # sem janela de console às 11h de segunda
+        comando = f'"{pyw if pyw.exists() else py}" "{Path(__file__).resolve()}" --agendado'
+    r = subprocess.run(["schtasks", "/Create", "/F", "/TN", NOME_TAREFA, "/TR", comando,
+                        "/SC", "WEEKLY", "/D", "MON", "/ST", HORARIO_AGENDADO],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"Falha ao agendar: {r.stderr.strip()}")
+        return 1
+    # computador desligado no horário: roda assim que ligar (como o clipping)
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    f"Set-ScheduledTask -TaskName '{NOME_TAREFA}' -Settings "
+                    "(New-ScheduledTaskSettingsSet -StartWhenAvailable "
+                    "-ExecutionTimeLimit (New-TimeSpan -Hours 2))"],
+                   capture_output=True, text=True)
+    print(f"Agendada: '{NOME_TAREFA}', toda segunda às {HORARIO_AGENDADO} (ou assim que o "
+          f"computador ligar). Envia para destinatarios.xlsx; semana com fonte com problema vai "
+          f"só para o Operador. Log: historico\\execucoes-agendadas.log")
+    return 0
 
 
 if __name__ == "__main__":
+    _args = sys.argv[1:]
+    if "--agendado" in _args:
+        sys.exit(executa_agendado())
+    if "--agendar" in _args or "--desagendar" in _args:
+        sys.exit(agenda(remover="--desagendar" in _args))
+    if "--enviar" in _args or "--testar-email" in _args:
+        sys.exit(envia_manual(teste="--testar-email" in _args, simular="--simular" in _args))
     try:
-        main()
+        with trava_execucao():
+            main()
     except SystemExit as e:
         print(e)
         _pausa_se_console()

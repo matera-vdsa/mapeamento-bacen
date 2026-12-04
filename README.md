@@ -22,6 +22,7 @@ prospecção** (pontuação por produto e "Contas da semana").
 | Arquivo | O que faz |
 |---|---|
 | `atualizar_mapeamento_bacen.py` | gerador: coleta, cruzamentos, novidades, abas, dashboard e resumo |
+| `envio_email.py` | e-mail semanal pelo Amazon SES (conta do clipping), destinatários, aviso ao Operador |
 | `pontuacao.py` | pontuação 0-100 por produto Matera e a lista "Contas da semana" (heurística de marketing — pesos editáveis) |
 | `sistemas_coop.py` | sistema cooperativo de cada cooperativa (Sicoob, Sicredi, Cresol…) e Open Finance "via sistema" |
 | `ifdata_indicadores.py` | IF.data relatórios 10/14/5: clientes de crédito (e YoY), carteira PJ micro e pequena, Basileia |
@@ -41,7 +42,33 @@ com `requests` e `openpyxl` (`pip install requests openpyxl truststore`).
 
 - **Primeira execução**: ~5 min (baixa o histórico de segmentação desde 2018).
 - **Seguintes**: ~45 s (caches incrementais em `historico/`).
-- A execução é manual por decisão de projeto; todo o resto é automático.
+- Desde 04/12/2026 roda sozinho toda segunda às 11:00 e envia por e-mail (abaixo); a
+  execução manual pelo atalho continua disponível a qualquer momento.
+
+### Envio por e-mail e execução automática (toda segunda às 11:00)
+
+Mesma estrutura do clipping: remetente `clipping@matera.com` pelo Amazon SES, com a conta
+do clipping (`ses_conta.txt` dele e a senha no Cofre de Credenciais do Windows — nada de
+credencial no radar). O e-mail leva o resumo de 2 minutos no corpo, as Contas da semana em
+tabela e a planilha anexada.
+
+- **Destinatários**: `destinatarios.xlsx` na raiz (fora do git), colunas Nome | E-mail |
+  Campo, com Campo = Para, Cc, Cco ou **Operador**. O Operador recebe os avisos e o teste.
+- **Semana com problema** (alguma fonte do BCB com falha ou pontuação suspensa): vai **só
+  para o Operador**, com o motivo. Para mandar ao time depois de conferir: `--enviar`.
+- **Execução que falha**: o Operador recebe um alerta por e-mail; nada vai ao time.
+- **Log**: `historico/execucoes-agendadas.log`. Uma trava impede que a execução manual e a
+  agendada rodem ao mesmo tempo.
+
+```
+python codigo/atualizar_mapeamento_bacen.py --agendar        # cria a tarefa (seg 11:00, roda ao ligar)
+python codigo/atualizar_mapeamento_bacen.py --desagendar     # remove a tarefa
+python codigo/atualizar_mapeamento_bacen.py --testar-email   # última planilha só para o Operador
+python codigo/atualizar_mapeamento_bacen.py --enviar         # última planilha para a lista
+```
+
+`--simular` junto de `--enviar`/`--testar-email` monta o e-mail sem enviar. A execução
+manual (atalho/.exe sem argumentos) continua igual: gera os arquivos e não envia nada.
 
 Para gerar o executável standalone (roda sem Python):
 
@@ -51,6 +78,7 @@ pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" --paths codi
   --hidden-import conglomerados_semente --hidden-import truststore ^
   --hidden-import pontuacao --hidden-import sistemas_coop --hidden-import ifdata_indicadores ^
   --hidden-import juros_modalidades --hidden-import openfinance_detalhe --hidden-import contratos ^
+  --hidden-import envio_email --hidden-import keyring ^
   codigo/atualizar_mapeamento_bacen.py
 ```
 
