@@ -12,6 +12,7 @@ Nome | E-mail | Campo, com Campo = Para, Cc, Cco ou Operador. O Operador recebe 
 Nenhuma função daqui levanta exceção para quem chama: falha vira (False, mensagem), como
 no clipping — a execução agendada registra no log e segue.
 """
+import datetime as dt
 import html
 import re
 import smtplib
@@ -19,6 +20,8 @@ import ssl
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from pathlib import Path
+
+import memoria_email
 
 SERVICO_KEYRING = "matera-clipping-ses"   # a senha que o configurar-ses do clipping guardou
 NOME_REMETENTE = "Radar BACEN"
@@ -103,17 +106,64 @@ def le_destinatarios(caminho):
 
 
 # ---------------------------------------------------------------------------- conteúdo
-def le_contas(xlsx):
+def le_aba(xlsx, nome, chave):
+    """Linhas de uma aba da planilha como dicts (só as que têm a coluna `chave` preenchida)."""
     from openpyxl import load_workbook
     try:
-        ws = load_workbook(xlsx, read_only=True, data_only=True)["Contas da semana"]
+        ws = load_workbook(xlsx, read_only=True, data_only=True)[nome]
         linhas = list(ws.values)
     except Exception:                                    # noqa: BLE001
         return []
-    if not linhas or "CNPJ raiz" not in (linhas[0] or ()):
+    if not linhas or chave not in (linhas[0] or ()):
         return []
     cab = linhas[0]
-    return [dict(zip(cab, l)) for l in linhas[1:] if l and l[cab.index("CNPJ raiz")]]
+    return [dict(zip(cab, l)) for l in linhas[1:] if l and l[cab.index(chave)]]
+
+
+def le_contas(xlsx):
+    return le_aba(xlsx, "Contas da semana", "CNPJ raiz")
+
+
+def contas_do_email(contas):
+    """As contas que vão ao e-mail: decide a coluna da memória do e-mail (planilha antiga,
+    sem a coluna: todas)."""
+    if not any(memoria_email.COL_CONTA in c for c in contas):
+        return list(contas)
+    return [c for c in contas if memoria_email.no_email(c.get(memoria_email.COL_CONTA))]
+
+
+def dashboard_da_execucao(base, data_iso):
+    """O dashboard vai junto só se for da MESMA execução da planilha (marca radar-data):
+    planilha de hoje com dashboard da semana passada seria informação trocada."""
+    p = Path(base) / "dashboard-bacen.html"
+    try:
+        cabeca = p.read_text(encoding="utf-8")[:3000]
+    except OSError:
+        return None
+    m = re.search(r'<meta name="radar-data" content="(\d{4}-\d{2}-\d{2})">', cabeca)
+    return p if m and m.group(1) == data_iso else None
+
+
+def _qtd(n, singular, plural):
+    return f"{n} {singular if n == 1 else plural}"
+
+
+def assunto_semana(data_br, contas, gatilhos):
+    """Assunto com o que MUDOU (antes: '10 contas da semana' toda segunda, igual)."""
+    if not any(memoria_email.COL_CONTA in c for c in contas):
+        return f"Radar BACEN — {data_br}: {len(contas)} contas da semana" if contas \
+            else f"Radar BACEN — {data_br}"
+    vis = contas_do_email(contas)
+    partes = []
+    n_novas = sum(1 for c in vis if c.get(memoria_email.COL_CONTA) == memoria_email.NOVO)
+    if n_novas:
+        partes.append(_qtd(n_novas, "conta com sinal novo", "contas com sinal novo"))
+    elif vis:
+        partes.append(_qtd(len(vis), "conta da semana", "contas da semana"))
+    n_gat = sum(1 for g in gatilhos if g.get(memoria_email.COL_NOVO) == "sim")
+    if n_gat:
+        partes.append(_qtd(n_gat, "gatilho novo", "gatilhos novos"))
+    return f"Radar BACEN — {data_br}: " + (", ".join(partes) if partes else "sem sinal novo")
 
 
 def _e(x):
@@ -128,25 +178,34 @@ def _tabela_contas(contas, data_ref):
                   f"text-transform:uppercase'>{t}</th>"
                   for t in ("#", "Conta", "Produto", "Por que agora", "Abertura sugerida"))
     corpo = []
+    com_plano = any(memoria_email.COL_CONTA in c for c in contas)
     for i, c in enumerate(contas, 1):
-        novo = data_ref and data_ref in str(c.get("Por que agora") or "")
+        rotulo = str(c.get(memoria_email.COL_CONTA) or "")
+        if com_plano:
+            novo = rotulo == memoria_email.NOVO
+        else:
+            novo = data_ref and data_ref in str(c.get("Por que agora") or "")
         estrela = f"<span style='color:{ROXO}'>★ </span>" if novo else ""
+        semana = re.search(r"(\d+)ª semana", rotulo) if com_plano else None
+        tag = (f"<br><span style='color:{CINZA};font-size:11px'>{semana.group(1)}ª semana no "
+               f"e-mail</span>" if semana else "")
         corpo.append(
             f"<tr><td style='{cel};color:{CINZA}'>{i}</td>"
             f"<td style='{cel}'>{estrela}<b>{_e(c.get('Conta'))}</b><br>"
-            f"<span style='color:{CINZA};font-size:12px'>{_e(c.get('Tipo'))} · {_e(c.get('UF') or '-')}</span></td>"
+            f"<span style='color:{CINZA};font-size:12px'>{_e(c.get('Tipo'))} · {_e(c.get('UF') or '-')}</span>{tag}</td>"
             f"<td style='{cel};white-space:nowrap'><b>{_e(c.get('Produto sugerido'))}</b><br>"
             f"<span style='color:{CINZA};font-size:12px'>{_e(c.get('Pontuação'))} pontos</span></td>"
             f"<td style='{cel}'>{_e(c.get('Por que agora'))}</td>"
             f"<td style='{cel}'>{_e(c.get('Abertura sugerida') or c.get('Gancho de abordagem'))}</td></tr>")
     return (f"<table role='presentation' cellspacing='0' cellpadding='0' width='100%' "
             f"style='border-collapse:collapse'><tr>{cab}</tr>{''.join(corpo)}</table>"
-            f"<p style='color:{CINZA};font-size:12px'>★ = sinal novo desde a última execução. "
+            f"<p style='color:{CINZA};font-size:12px'>★ = sinal novo desde "
+            f"{'o último e-mail' if com_plano else 'a última execução'}. "
             f"Pontuação é heurística de marketing, não dado do BCB — o porquê de cada conta "
             f"está na aba Contas da semana da planilha anexa.</p>")
 
 
-def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False):
+def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False, tem_dashboard=False):
     """O resumo de 2 minutos (novidades-<data>.txt) em HTML de e-mail. As Contas da semana
     vêm da PLANILHA (mesma fonte do resumo), como tabela; o resto vem do texto."""
     linhas = texto.splitlines()
@@ -175,7 +234,17 @@ def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False):
         cab = bloco[0]
         if cab.startswith("CONTAS DA SEMANA"):
             partes.append(f"<h2 style='{h2}'>Contas da semana — por onde começar</h2>")
-            partes.append(_tabela_contas(contas, data_ref))
+            vis = contas_do_email(contas)
+            if vis or not contas:
+                partes.append(_tabela_contas(vis, data_ref))
+            else:                       # todas já foram 2 vezes ao e-mail sem sinal novo
+                frase = cab.split(" — ", 1)[-1]
+                partes.append(f"<p style='margin:4px 0;font-size:13px'>"
+                              f"{_e(frase[:1].upper() + frase[1:])}.</p>")
+            for l in bloco[1:]:
+                if l.strip().startswith("("):
+                    partes.append(f"<p style='color:{CINZA};font-size:12px;margin:6px 0'>"
+                                  f"{_e(l.strip())}</p>")
             continue
         if any(cab.startswith(s) for s in SECOES):
             partes.append(f"<h2 style='{h2}'>{_e(cab.rstrip(':'))}</h2>")
@@ -217,7 +286,8 @@ def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False):
         f"</td></tr><tr><td style='padding:18px 24px 24px'>{''.join(partes)}"
         f"<p style='color:{CINZA};font-size:11px;margin-top:24px;border-top:1px solid #e3e5ee;padding-top:10px'>"
         f"Enviado automaticamente pelo Radar BACEN · dados abertos do Banco Central do Brasil · "
-        f"uso interno Matera. Planilha completa em anexo.</p>"
+        f"uso interno Matera. "
+        f"{'Planilha completa e dashboard em anexo (abra o .html no navegador).' if tem_dashboard else 'Planilha completa em anexo.'}</p>"
         f"</td></tr></table></td></tr></table></body></html>")
 
 
@@ -235,10 +305,16 @@ def monta_mensagem(assunto, corpo_html, corpo_texto, remetente, destinatarios, a
     if logo and Path(logo).exists():
         msg.get_payload()[1].add_related(Path(logo).read_bytes(), "image", "png", cid="<logo>")
     for anexo in anexos:
+        anexo, nome = (anexo if isinstance(anexo, tuple) else (anexo, None))
         anexo = Path(anexo)
-        msg.add_attachment(anexo.read_bytes(), maintype="application",
-                           subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                           filename=anexo.name)
+        nome = nome or anexo.name
+        if anexo.suffix.lower() in (".html", ".htm"):
+            msg.add_attachment(anexo.read_text(encoding="utf-8"), subtype="html",
+                               charset="utf-8", filename=nome)
+        else:
+            msg.add_attachment(anexo.read_bytes(), maintype="application",
+                               subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               filename=nome)
     return msg
 
 
@@ -297,6 +373,7 @@ def envia_radar(base, conta_ses_txt, *, so_operador=False, motivo="", teste=Fals
         return False, (f"Nenhum destinatário ({quem}) em destinatarios.xlsx — nada enviado."
                        + (f" Problemas na planilha: {'; '.join(problemas)}" if problemas else ""))
     contas = le_contas(xlsx)
+    gatilhos_aba = le_aba(xlsx, "Gatilhos SDR", "Gatilho")
     texto = txt.read_text(encoding="utf-8")
     if teste:
         assunto = f"[Teste] Radar BACEN — {data_br}"
@@ -306,21 +383,38 @@ def envia_radar(base, conta_ses_txt, *, so_operador=False, motivo="", teste=Fals
         aviso = (f"Este e-mail NÃO foi enviado ao time: {motivo}. Confira e, se estiver tudo "
                  f"certo, reenvie com: python codigo\\atualizar_mapeamento_bacen.py --enviar")
     else:
-        assunto = (f"Radar BACEN — {data_br}: {len(contas)} contas da semana" if contas
-                   else f"Radar BACEN — {data_br}")
+        assunto = assunto_semana(data_br, contas, gatilhos_aba)
         aviso = ""
     logo = base / "assets" / "logo_white.png"
+    dashboard = dashboard_da_execucao(base, data_iso)
     corpo = html_resumo(texto, contas, data_ref=data_br[:5], aviso_topo=aviso,
-                        tem_logo=logo.exists())
+                        tem_logo=logo.exists(), tem_dashboard=bool(dashboard))
     conta = le_conta(conta_ses_txt)
     remetente = (conta or {}).get("remetente") or "radar@invalido"
+    anexos = [xlsx] + ([(dashboard, f"dashboard-bacen-{data_iso}.html")] if dashboard else [])
     msg = monta_mensagem(assunto, corpo, (aviso + "\n\n" if aviso else "") + texto, remetente, dest,
-                         anexos=[xlsx], logo=logo if logo.exists() else None)
+                         anexos=anexos, logo=logo if logo.exists() else None)
     destino = ", ".join(e for c in dest.values() for _, e in c)
+    nomes_anexos = ", ".join(a[1] if isinstance(a, tuple) else Path(a).name for a in anexos)
     if simular:
-        return True, f"SIMULAÇÃO — '{assunto}' para {destino} ({len(msg.as_bytes()) / 1e6:.1f} MB)"
+        return True, (f"SIMULAÇÃO — '{assunto}' para {destino} ({len(msg.as_bytes()) / 1e6:.1f} MB; "
+                      f"anexos: {nomes_anexos})")
     ok, info = envia(msg, conta_ses_txt)
-    return ok, (f"'{assunto}' enviado para {_total(dest)} destinatário(s)." if ok else info) \
+    if ok and not (so_operador or teste):
+        # só o e-mail que foi para a LISTA vira a base do próximo "o que mudou" — e só se o
+        # resumo for da mesma execução da planilha anexada
+        plano = memoria_email.le_plano(txt)
+        if plano and plano.get("data") != data_iso:
+            msg_mem = (f"memória do e-mail NÃO atualizada: o resumo ({plano.get('data')}) e a "
+                       f"planilha ({data_iso}) são de execuções diferentes")
+        else:
+            _ok_mem, msg_mem = memoria_email.promove(base, plano,
+                                                     dt.datetime.now().strftime("%d/%m/%Y %H:%M"))
+        info = f"{msg_mem[:1].upper()}{msg_mem[1:]}."
+    else:
+        info = info if not ok else ""
+    return ok, (f"'{assunto}' enviado para {_total(dest)} destinatário(s) (anexos: {nomes_anexos})."
+                + (f" {info}" if info else "") if ok else info) \
         + (f" Atenção à planilha de destinatários: {'; '.join(problemas)}" if problemas else "")
 
 

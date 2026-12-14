@@ -54,6 +54,17 @@ CHAVES_VAREJO = 10_000                          # abaixo disso o banco não tem 
 ORDEM_SEGMENTO = {"S1": 1, "S2": 2, "S3": 3, "S4": 4, "S5": 5}
 
 
+def segmento_do_perfil(linha):
+    """O segmento que vale para o perfil, a pontuação e a ficha: o MAIS ALTO entre a lista
+    oficial e o IF.data. As duas fontes são do BCB, mas saem em datas diferentes — em
+    14/12/2026 a lista oficial era de junho/2026 e o IF.data de 09/2026: o Banco C6 já era
+    S2 no IF.data, ainda S3 na lista, e entrou como conta nº 1 da semana sem o redutor de S2.
+    Pelo mais alto, quem sobe para S1/S2 sai do perfil assim que uma das fontes mostrar."""
+    segs = [s for s in (linha.get("Segmento individual (lista oficial)"),
+                        linha.get("Segmento do conglomerado (IF.data)")) if s in ORDEM_SEGMENTO]
+    return min(segs, key=ORDEM_SEGMENTO.get) if segs else ""
+
+
 def _num(x):
     return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
@@ -93,8 +104,7 @@ def pontua(linha, ctx):
     sistema = linha.get("Sistema cooperativo") or ""
     if sistema.startswith("Nenhum"):        # "Nenhum grande sistema identificado"
         sistema = ""
-    seg = (linha.get("Segmento individual (lista oficial)")
-           or linha.get("Segmento do conglomerado (IF.data)") or "")
+    seg = segmento_do_perfil(linha)
     teto = ctx.get("teto_crescimento", TETO_CRESCIMENTO_PADRAO)
 
     def plausivel(v):
@@ -390,8 +400,7 @@ def contas_da_semana(linhas, scores_por_cnpj, eventos_por_cnpj, hoje, n=10, dias
         evs = [e for e in eventos_por_cnpj.get(c, []) if e["data"] > limite]
         if not c or not evs:
             continue
-        seg = (linha.get("Segmento individual (lista oficial)")
-               or linha.get("Segmento do conglomerado (IF.data)") or "")
+        seg = segmento_do_perfil(linha)
         if seg in ("S1", "S2"):
             continue
         tipo = linha.get("Tipo de entidade (BCB)") or ""

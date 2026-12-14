@@ -49,6 +49,7 @@ import gatilhos
 import regulatorio
 import ifdata_indicadores
 import juros_modalidades
+import memoria_email
 import openfinance_detalhe
 import pontuacao
 import sistemas_coop
@@ -2328,6 +2329,36 @@ def eventos_janela(replay, hoje, dias, categorias=EVENTOS_DE_CONTA):
     return por_cnpj
 
 
+SEM_EVENTO = ("Referência", "Primeira execução", "Sem novidades")
+
+
+def junta_novidades(novidades, intermediarias, hoje, base_data=""):
+    """A aba Novidades e o resumo cobrem desde o ÚLTIMO E-MAIL ao time: aos eventos desta
+    execução somam-se os das execuções que o time não recebeu (memoria_email). Sem isso, a
+    segunda que ficou só com o Operador, reenviada depois, perdia os eventos dela. A coluna
+    'Detectado em' diz de qual execução veio cada linha."""
+    col = "Detectado em"
+    hoje_br = hoje.strftime("%d/%m/%Y")
+
+    def linha(l, quando):
+        return {"Categoria": l.get("Categoria", ""), "Item": l.get("Item", ""),
+                "CNPJ raiz": l.get("CNPJ raiz", ""), "Detalhe": l.get("Detalhe", ""), col: quando}
+    if not intermediarias:
+        return [linha(l, "" if l.get("Categoria") in SEM_EVENTO else hoje_br) for l in novidades]
+    eventos = []
+    for d, linhas in intermediarias:
+        quando = dt.date.fromisoformat(d).strftime("%d/%m/%Y")
+        eventos += [linha(l, quando) for l in linhas if l.get("Categoria") not in SEM_EVENTO]
+    eventos += [linha(l, hoje_br) for l in novidades if l.get("Categoria") not in SEM_EVENTO]
+    datas = ", ".join(dt.date.fromisoformat(d).strftime("%d/%m/%Y") for d, _ in intermediarias)
+    ref = (f"comparado com o e-mail de {base_data} — inclui {'a execução' if len(intermediarias) == 1 else 'as execuções'} "
+           f"de {datas}, não enviada(s) ao time")
+    if not eventos:
+        return [linha({"Categoria": "Sem novidades", "Item": ref}, "")]
+    return [linha({"Categoria": "Referência", "Item": ref,
+                   "Detalhe": f"{len(eventos)} mudanças detectadas"}, "")] + eventos
+
+
 def texto_eventos(evs):
     """'Começou a operar (14/10); Novo participante do Pix (30/11)' — um evento por tipo,
     o mais recente."""
@@ -2453,10 +2484,27 @@ def _delta(atual, antes):
     return f"{'+' if d > 0 else ''}{_br(d)}" if d else "="
 
 
+def _marca_conta(c, hoje, com_plano):
+    """★ = sinal novo desde o último e-mail; [2ª semana] = mesmo sinal do e-mail anterior."""
+    if not com_plano:
+        return "★ " if hoje.strftime("%d/%m") in str(c.get("Por que agora") or "") else ""
+    r = str(c.get(memoria_email.COL_CONTA) or "")
+    if r == memoria_email.NOVO:
+        return "★ "
+    m = re.search(r"(\d+)ª semana", r)
+    return f"[{m.group(1)}ª semana] " if m else ""
+
+
 def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, contas=None,
                    linhas_aut=None, melhor_por_cnpj=None, estado=None, anterior=None,
-                   sistema_de=None, pontuacao_suspensa="", gatilhos_sdr=None, calendario=None):
+                   sistema_de=None, pontuacao_suspensa="", gatilhos_sdr=None, calendario=None,
+                   ref_email=False, intermediarias=()):
     """Resumo para colar no Teams, para ser lido em 2 minutos.
+
+    Desde 14/12/2026 compara com o ÚLTIMO E-MAIL ao time (ref_email=True; anterior_data e
+    anterior são os dele): contas, gatilhos e prazos mostram só o que mudou desde então
+    (memoria_email.py) — no piloto, 9 das 10 contas se repetiam de um e-mail para o outro.
+    A planilha continua com o estoque completo.
 
     Antes era uma lista corrida por categoria técnica: 280 linhas em 30/11/2026, com os
     pedidos que interessavam enterrados nas linhas 212-214 e 1 em cada 4 linhas sendo
@@ -2476,10 +2524,18 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
 
     try:
         d_ant = dt.date.fromisoformat(anterior_data)
-        desde = f"o que mudou desde {d_ant.strftime('%d/%m/%Y')}, {(hoje - d_ant).days} dias"
+        desde = (f"o que mudou desde {'o e-mail de ' if ref_email else ''}"
+                 f"{d_ant.strftime('%d/%m/%Y')}, {(hoje - d_ant).days} dias")
     except ValueError:
-        desde = "primeira execução"
+        d_ant, desde = None, "primeira execução"
+    ref_txt = (f"desde o e-mail de {d_ant.strftime('%d/%m')}" if ref_email and d_ant
+               else "desde a última execução")
     L = [f"RADAR BACEN — {hoje.strftime('%d/%m/%Y')} ({desde})"]
+    if intermediarias:
+        L.append("Inclui o que o radar detectou em "
+                 + ", ".join(dt.date.fromisoformat(d).strftime("%d/%m") for d in intermediarias)
+                 + (" — execução que não foi enviada ao time." if len(intermediarias) == 1
+                    else " — execuções que não foram enviadas ao time."))
 
     novos_dados = []
     for chave, rotulo in (("db_seg_oficial", "lista oficial S1-S5"), ("db_ifdata", "IF.data"),
@@ -2491,7 +2547,8 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
         if d0 and d1 and d1 > d0:
             novos_dados.append(f"{rotulo} ({estado[chave]})")
     if novos_dados:
-        L.append("Dado novo do BCB nesta execução: " + "; ".join(novos_dados))
+        L.append(f"Dado novo do BCB {'desde o último e-mail' if ref_email else 'nesta execução'}: "
+                 + "; ".join(novos_dados))
     if pontuacao_suspensa:
         L.append(f"ATENÇÃO: pontuação e Contas da semana suspensas nesta execução "
                  f"({pontuacao_suspensa}) — rode de novo mais tarde.")
@@ -2547,37 +2604,84 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
                  f"{num('Open Finance (organizações)')}")
         L.append("")
 
-    # ---- CONTAS DA SEMANA
+    # ---- CONTAS DA SEMANA: só as que têm algo a dizer desde o último e-mail (a aba tem todas)
     if contas:
-        L.append("CONTAS DA SEMANA — por onde começar (★ = sinal novo desde a última execução)")
-        for i, c in enumerate(contas, 1):
-            novo = "★ " if hoje.strftime("%d/%m") in c.get("Por que agora", "") else ""
-            L.append(f"  {i:>2}. {novo}{_curto(c['Conta'])} ({c['Tipo']}, {c['UF'] or '-'}) — "
-                     f"{c['Produto sugerido']} {c['Pontuação']}")
+        col_c = memoria_email.COL_CONTA
+        com_plano = any(col_c in c for c in contas)
+        mostrar = [c for c in contas if not com_plano or memoria_email.no_email(c.get(col_c))]
+        if mostrar:
+            L.append(f"CONTAS DA SEMANA — por onde começar (★ = sinal novo {ref_txt})")
+        else:
+            L.append(f"CONTAS DA SEMANA — nenhuma conta com sinal novo {ref_txt}")
+        for i, c in enumerate(mostrar, 1):
+            L.append(f"  {i:>2}. {_marca_conta(c, hoje, com_plano)}{_curto(c['Conta'])} "
+                     f"({c['Tipo']}, {c['UF'] or '-'}) — {c['Produto sugerido']} {c['Pontuação']}")
             L.append(f"      {c['Por que agora']}")
             L.append(f"      Gancho: {c['Gancho de abordagem']}")
+        n_fora = len(contas) - len(mostrar)
+        if n_fora:
+            L.append(f"  ({n_fora} conta(s) da lista sem sinal novo — já estiveram em "
+                     f"{memoria_email.SEMANAS_NO_EMAIL} e-mails; seguem na aba Contas da semana)")
         L.append("")
 
-    # ---- GATILHOS: por que ligar agora (fato + fonte + abertura na aba Gatilhos SDR)
+    # ---- GATILHOS: por que ligar agora (fato + fonte + abertura na aba Gatilhos SDR). Com a
+    # memória do e-mail, cada tipo mostra o total e o NOME só do que entrou desde o último
     if gatilhos_sdr:
+        col_g = memoria_email.COL_NOVO
         por_tipo = OrderedDict()
         for g in gatilhos_sdr:
             por_tipo.setdefault(g["Gatilho"], []).append(g)
-        L.append("GATILHOS PARA PROSPECÇÃO (fato, fonte e abertura sugerida na aba Gatilhos SDR)")
-        for tipo_g, itens in por_tipo.items():
-            nomes = ", ".join(_curto(i["Conta"]) for i in itens[:3])
-            L.append(f"  • {tipo_g}: {len(itens)} — {nomes}{' …' if len(itens) > 3 else ''}")
+        if not (ref_email and any(col_g in g for g in gatilhos_sdr)):
+            L.append("GATILHOS PARA PROSPECÇÃO (fato, fonte e abertura sugerida na aba Gatilhos SDR)")
+            for tipo_g, itens in por_tipo.items():
+                nomes = ", ".join(_curto(i["Conta"]) for i in itens[:3])
+                L.append(f"  • {tipo_g}: {len(itens)} — {nomes}{' …' if len(itens) > 3 else ''}")
+        else:
+            novos = {t: [i for i in itens if i.get(col_g) == "sim"] for t, itens in por_tipo.items()}
+            if any(novos.values()):
+                L.append(f"GATILHOS PARA PROSPECÇÃO — o que entrou {ref_txt} (fato, fonte e "
+                         f"abertura sugerida na aba Gatilhos SDR)")
+                for tipo_g, itens in por_tipo.items():
+                    nv = novos[tipo_g]
+                    if nv:
+                        nomes = ", ".join(_curto(i["Conta"]) for i in nv[:4])
+                        L.append(f"  • {tipo_g}: {len(itens)} (+{len(nv)} "
+                                 f"{'novo' if len(nv) == 1 else 'novos'}: {nomes}"
+                                 f"{' …' if len(nv) > 4 else ''})")
+                sem = [f"{t} ({len(its)})" for t, its in por_tipo.items() if not novos[t]]
+                if sem:
+                    L.append(f"  (sem entrada nova: {'; '.join(sem)})")
+            else:
+                L.append(f"GATILHOS PARA PROSPECÇÃO — nenhuma entrada nova {ref_txt} "
+                         f"({len(gatilhos_sdr)} na aba Gatilhos SDR)")
         L.append("")
-    # só confiança alta no e-mail (data calculada ou alcance incerto fica na aba)
-    proximos = [c for c in (calendario or []) if c["Confiança"] == "alta"
-                and c["Dias até o prazo"] <= 365][:4]
+    # ---- PRAZOS: confiança alta, com instituição no perfil, em até 60 dias ou que entraram
+    # no calendário desde o último e-mail; a mesma data com vários prazos vira uma linha só
+    proximos = memoria_email.prazos_do_email(calendario)
     if proximos:
-        L.append("PRÓXIMOS PRAZOS REGULATÓRIOS (confira na norma antes de usar)")
+        col_p, recorte = memoria_email.COL_NOVO, memoria_email.COL_RECORTE
+        limite = (hoje + dt.timedelta(days=memoria_email.DIAS_PRAZOS)).strftime("%d/%m/%Y")
+        L.append(f"PRÓXIMOS PRAZOS REGULATÓRIOS — até {limite}"
+                 + (" e os que entraram no calendário"
+                    if any(c.get(col_p) == "sim" for c in proximos) else "")
+                 + " (confira na norma antes de usar)")
+        por_data = OrderedDict()
         for c in proximos:
-            teto = "" if c["Alcance"] == "todas do recorte" else "até "
-            L.append(f"  • {c['Prazo']} — {c['Tema']}: {c['Obrigação']} — {teto}"
-                     f"{_br(c['No recorte, fora de S1/S2 e de sistema cooperativo'])} instituições no "
-                     f"perfil ({c['Produto Matera']}; {c['Norma']})")
+            por_data.setdefault(c["Prazo"], []).append(c)
+        for prazo, itens in por_data.items():
+            n_novos = sum(1 for c in itens if c.get(col_p) == "sim")
+            if len(itens) == 1:
+                c = itens[0]
+                teto = "" if c["Alcance"] == "todas do recorte" else "até "
+                L.append(f"  • {prazo} — {c['Tema']}: {c['Obrigação']} — {teto}{_br(c[recorte])} "
+                         f"instituições no perfil ({c['Produto Matera']}; {c['Norma']})"
+                         + (" [novo no calendário]" if n_novos else ""))
+            else:
+                temas = Counter(c["Tema"] for c in itens)
+                L.append(f"  • {prazo} — {len(itens)} prazos: "
+                         + "; ".join(f"{t} ({n})" if n > 1 else t for t, n in temas.items())
+                         + (f" [{n_novos} novo(s) no calendário]" if n_novos else "")
+                         + " — detalhe na aba Calendário regulatório")
         L.append("")
 
     # ---- PARA AÇÃO: uma linha por instituição do ICP, agrupada pelo produto mais aderente
@@ -2616,8 +2720,7 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
         if aut_l is not None:
             # o mesmo filtro das Contas da semana: S1/S2, entidade de sistema cooperativo e
             # pontuação baixa ficam só na aba (antes a Getnet, S1 do Santander, saía aqui)
-            seg_l = (aut_l.get("Segmento individual (lista oficial)")
-                     or aut_l.get("Segmento do conglomerado (IF.data)") or "")
+            seg_l = pontuacao.segmento_do_perfil(aut_l)
             de_sistema = (aut_l.get("Tipo de entidade (BCB)") in pontuacao.TIPOS_DE_SISTEMA_COOP
                           or aut_l.get("Classe da cooperativa") in ("Central", "Confederação"))
             if seg_l in ("S1", "S2") or de_sistema or (
@@ -2706,7 +2809,7 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
         if contagem.get(cat):
             fora.append(f"{contagem[cat]} {rotulo}")
     if not eventos:
-        L.append("Sem novidades desde a última execução." if anterior else
+        L.append(f"Sem novidades {ref_txt}." if anterior else
                  "Primeira execução — o radar passa a comparar a partir da próxima.")
     L.append(f"Na planilha: {len(eventos)} eventos no total, aba Novidades"
              + (f" — inclui {'; '.join(fora)}" if fora else "") + ".")
@@ -2858,7 +2961,7 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
     nov_html = "".join(f"<tr><td>{esc(n['Categoria'])}</td><td>{esc(n['Item'])}</td>"
                        f"<td>{esc(n.get('Detalhe') or '')}</td></tr>"
                        for n in novidades_reais[:30]) or \
-               "<tr><td colspan='3'>sem novidades desde a última execução</td></tr>"
+               f"<tr><td colspan='3'>sem novidades {esc(meta.get('ref_novidades') or 'desde a última execução')}</td></tr>"
     fila_html = "".join(
         f"<tr><td>{esc(str(f['Segmento pretendido']))}</td><td class='c'>{f['Em análise (qtd)']}</td>"
         f"<td class='c'>{f['Idade média (dias, só c/ data)']}"
@@ -2903,6 +3006,7 @@ def escreve_dashboard(caminho, autorizadas, proc, pix_linhas, of_linhas, regimes
                  ("S5", seg_count.get("S5", 0)), ("sem", seg_count.get("sem", 0))]
     html = f"""<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="radar-data" content="{meta.get('data_iso', '')}">
 <title>Radar BACEN — {meta['gerado_em']}</title><style>{css}</style></head><body>
 <header><h1>Radar BACEN — mapeamento de mercado</h1>
 <p>Gerado em {meta['gerado_em']} · cadastro {meta['db_entidades']} · IF.data {meta['db_ifdata']} ·
@@ -2936,11 +3040,11 @@ chaves Pix {meta['db_chaves']} · fonte: dados abertos BCB</p></header>
 <p class='vazio'>Confira na norma antes de usar. Fonte de cada item na aba Calendário regulatório.</p></div>
 <div class="card full"><h2>Mercado em movimento — execuções do radar</h2>
 <table><tr>{th_serie}</tr>{serie_html}</table>{notas_serie}</div>
-<div class="card full"><h2>Novidades desde a última execução</h2>
+<div class="card full"><h2>Novidades {esc(meta.get('ref_novidades') or 'desde a última execução')}</h2>
 <table><tr><th>Categoria</th><th>Instituição</th><th>Detalhe</th></tr>{nov_html}</table></div>
 </main>
 <footer>Uso interno Matera · dados declaratórios ao BCB (licença ODbL) · planilha completa:
-mapeamento-bacen-*.xlsx nesta mesma pasta</footer></body></html>"""
+mapeamento-bacen-{meta.get('data_iso', '')}.xlsx (anexa ao e-mail do radar e na pasta dele)</footer></body></html>"""
     caminho.write_text(html, encoding="utf-8")
 
 
@@ -3089,6 +3193,17 @@ DICIONARIO = (
        ("Calendário regulatório", "aba própria",
         "Prazos regulatórios futuros do regulatorio.json (curado à mão, com norma e URL oficial), "
         "cruzados com a base: quantas instituições cada prazo afeta. Confira na norma antes de usar"),
+       ("Contas da semana", "No e-mail desta semana",
+        "Se a conta foi para o e-mail de segunda e por quê: sinal novo desde o último e-mail (★), "
+        "entrou na lista agora ou 2ª semana do mesmo sinal. Depois de 2 e-mails sem sinal novo a "
+        "conta continua nesta aba, mas sai do e-mail"),
+       ("Gatilhos SDR / Calendário regulatório", "Novo desde o último e-mail",
+        "'sim' = o gatilho não estava em nenhum e-mail dos últimos 180 dias, ou o prazo entrou no "
+        "regulatorio.json depois do último e-mail. O e-mail cita pelo nome só esses"),
+       ("Novidades", "Detectado em",
+        "Data da execução que detectou o evento. A aba cobre desde o último e-mail ao time: se "
+        "houve execução que não foi enviada (manual, ou semana que ficou só com o Operador), os "
+        "eventos dela entram aqui com a data dela"),
        ("Série histórica", "aba própria",
         "Uma linha por execução gravada do radar. 'Nota de método' marca quando o RADAR mudou a "
         "forma de ler uma fonte — salto nessa linha não é movimento de mercado")]
@@ -3175,20 +3290,23 @@ def escreve_excel(caminho, abas, metadados):
     aba("Visão geral", abas["visao"], {"Bloco": 45, "Indicador": 60, "Valor": 16})
     aba("Contas da semana", abas.get("contas") or [],
         {"Conta": 45, "Tipo": 30, "Por que agora": 55, "Gancho de abordagem": 60,
-         "Por que este produto": 80, "Site": 30, "Ficha": 70, "Abertura sugerida": 80},
+         "Por que este produto": 80, "Site": 30, "Ficha": 70, "Abertura sugerida": 80,
+         "No e-mail desta semana": 30},
         vazio=abas.get("contas_vazio") or
               "Nenhuma conta com evento nos últimos 90 dias e pontuação mínima nesta execução "
               "(ver colunas 'Pontuação' e 'Eventos recentes' na aba Autorizadas).")
     aba("Gatilhos SDR", abas.get("gatilhos") or [],
-        {"Gatilho": 38, "Conta": 45, "Fato": 80, "Fonte": 55, "Abertura sugerida": 80, "Site": 30},
+        {"Gatilho": 38, "Novo desde o último e-mail": 16, "Conta": 45, "Fato": 80, "Fonte": 55,
+         "Abertura sugerida": 80, "Site": 30},
         vazio="Nenhum gatilho nesta execução (ou fontes com problema — ver Leia-me).")
     aba("Calendário regulatório", abas.get("calendario") or [],
-        {"Tema": 22, "Obrigação": 70, "Aplica a": 50, "Norma": 30, "Fonte": 60, "Nota": 50},
+        {"Tema": 22, "Obrigação": 70, "Aplica a": 50, "Norma": 30, "Fonte": 60, "Nota": 50,
+         "Novo desde o último e-mail": 16},
         vazio=abas.get("calendario_vazio"))
     aba("Autorizadas", abas["autorizadas"],
         {"Nome": 55, "Site": 35, "E-mail": 32, "Porquê": 70, "Eventos recentes (180 d)": 50,
          "Modalidades de crédito (BCB)": 60, "OF APIs-chave": 60, "Nível dos indicadores": 30})
-    aba("Novidades", abas["novidades"], {"Item": 60, "Detalhe": 70})
+    aba("Novidades", abas["novidades"], {"Item": 60, "Detalhe": 70, "Detectado em": 14})
     aba("Em autorização", abas["processos"], {"Interessado": 55})
     aba("Fila de autorização", abas["fila"], {"Segmento pretendido": 50})
     aba("Conglomerados", abas["conglomerados"], {"Conglomerado (IF.data)": 45, "Membros": 90})
@@ -3265,6 +3383,8 @@ def escreve_excel(caminho, abas, metadados):
         "    prudencial carrega o segmento do conglomerado inteiro. Ex.: Avenue Securities BI",
         "    é S4 individualmente, mas aparece S1 no IF.data por integrar o conglomerado Itaú.",
         "  - As datas-base das duas fontes diferem; M&As recentes aparecem primeiro numa delas.",
+        "  - Para o perfil (fora S1/S2), a pontuação e a ficha vale o segmento MAIS ALTO das",
+        "    duas: quem acabou de subir no IF.data já conta pelo segmento novo.",
         "",
         "Fontes oficiais: dados abertos BCB (BcBase v2, IF.data cadastro/valores, Processos_",
         "Autorizacao, Instituicoes_em_funcionamento, Pix_DadosAbertos, CSV do SPI, página de",
@@ -3566,15 +3686,34 @@ def main():
                                        cfg_num("crescimento_maximo_plausivel_pct", 10, 100000))
     calend = regulatorio.calendario(autorizadas, hoje, regs) if regs else []
 
+    # o e-mail de segunda mostra o que mudou desde o ÚLTIMO E-MAIL ao time (memoria_email):
+    # a aba Novidades e o resumo somam as execuções que o time não recebeu, e contas,
+    # gatilhos e prazos ganham a coluna que diz se vão ao e-mail
+    base_email = memoria_email.le_ultimo_envio(OUT_DIR, hoje)
+    inter = memoria_email.execucoes_intermediarias(replay, base_email, hoje)
+    novidades = junta_novidades(novidades, inter, hoje, (base_email or {}).get("data", ""))
+    plano = memoria_email.planeja(contas, eventos_por_cnpj, gat, calend, base_email, hoje)
+    contas, gat, calend = plano["contas"], plano["gatilhos"], plano["calendario"]
+    data_ref, estado_ref = (anterior or {}).get("data", ""), anterior
+    if base_email:
+        data_ref = base_email["data"]
+        estado_ref = next((e for e in estados if e.get("data") == data_ref), anterior)
+
     REL_DIR.mkdir(exist_ok=True)
-    escreve_resumo(REL_DIR / f"novidades-{hoje.isoformat()}.txt", novidades, hoje,
-                   anterior_data=(anterior or {}).get("data", ""), serie=serie, contas=contas,
+    resumo = REL_DIR / f"novidades-{hoje.isoformat()}.txt"
+    escreve_resumo(resumo, novidades, hoje,
+                   anterior_data=data_ref, serie=serie, contas=contas,
                    linhas_aut=autorizadas, melhor_por_cnpj=melhor, estado=estado,
-                   anterior=anterior, sistema_de=sistema_de, pontuacao_suspensa=suspensa,
-                   gatilhos_sdr=gat, calendario=calend)
+                   anterior=estado_ref, sistema_de=sistema_de, pontuacao_suspensa=suspensa,
+                   gatilhos_sdr=gat, calendario=calend, ref_email=bool(base_email),
+                   intermediarias=[d for d, _ in inter])
+    memoria_email.grava_plano(resumo, plano, hoje, [d for d, _ in inter])
 
     meta = {
         "gerado_em": dt.datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "data_iso": hoje.isoformat(),      # o e-mail só anexa o dashboard da MESMA execução
+        "ref_novidades": (f"desde o e-mail de {dt.date.fromisoformat(data_ref).strftime('%d/%m/%Y')}"
+                          if base_email else "desde a última execução"),
         "db_entidades": hoje.strftime("%d/%m/%Y"),
         "db_ifdata": db_ifdata, "db_seg_oficial": db_seg_oficial,
         "db_processos": db_processos, "db_pix": db_pix, "db_chaves": db_chaves,
@@ -3784,12 +3923,17 @@ def agenda(remover=False):
     if r.returncode != 0:
         print(f"Falha ao agendar: {r.stderr.strip()}")
         return 1
-    # computador desligado no horário: roda assim que ligar (como o clipping)
-    subprocess.run(["powershell", "-NoProfile", "-Command",
-                    f"Set-ScheduledTask -TaskName '{NOME_TAREFA}' -Settings "
-                    "(New-ScheduledTaskSettingsSet -StartWhenAvailable "
-                    "-ExecutionTimeLimit (New-TimeSpan -Hours 2))"],
-                   capture_output=True, text=True)
+    # computador desligado no horário: roda assim que ligar (como o clipping). Na bateria
+    # também: o padrão do Windows pula a execução — a de 14/12/2026 não rodou por isso
+    r2 = subprocess.run(["powershell", "-NoProfile", "-Command",
+                         f"Set-ScheduledTask -TaskName '{NOME_TAREFA}' -Settings "
+                         "(New-ScheduledTaskSettingsSet -StartWhenAvailable "
+                         "-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+                         "-ExecutionTimeLimit (New-TimeSpan -Hours 2))"],
+                        capture_output=True, text=True)
+    if r2.returncode != 0:
+        print(f"Aviso: tarefa criada, mas não consegui ajustar 'rodar assim que ligar' e 'rodar "
+              f"na bateria': {(r2.stderr or r2.stdout).strip()[:200]}")
     print(f"Agendada: '{NOME_TAREFA}', toda segunda às {HORARIO_AGENDADO} (ou assim que o "
           f"computador ligar). Envia para destinatarios.xlsx; semana com fonte com problema vai "
           f"só para o Operador. Log: historico\\execucoes-agendadas.log")

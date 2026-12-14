@@ -19,6 +19,7 @@ import datetime as dt
 import re
 
 import juros_modalidades
+import pontuacao
 
 COLUNAS = ["Gatilho", "Conta", "CNPJ raiz", "Tipo", "UF", "Produto", "Pontuação", "Fato",
            "Fonte", "Abertura sugerida", "Site"]
@@ -85,8 +86,7 @@ ASSUNTO_DO_EVENTO = {
 
 
 def _seg(linha):
-    return (linha.get("Segmento individual (lista oficial)")
-            or linha.get("Segmento do conglomerado (IF.data)") or "")
+    return pontuacao.segmento_do_perfil(linha)
 
 
 def _de_sistema(linha):

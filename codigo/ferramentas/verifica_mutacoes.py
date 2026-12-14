@@ -4,13 +4,13 @@
 Por que existe: na revisão de 30/11/2026, os testes do resumo (F2) e das Contas da semana
 (G3) passavam com o resumo e a lista ADULTERADOS de propósito. Teste que não falha quando o
 dado está errado dá falsa confiança. Este utilitário copia a ferramenta para uma pasta
-temporária, adultera a planilha/resumo mais recentes de 4 formas e roda a bateria inteira em
+temporária, adultera a planilha/resumo mais recentes (7 rodadas) e roda a bateria inteira em
 cada cópia. Cada adulteração tem de derrubar o teste que diz protegê-la.
 
 Uso, a partir da pasta da ferramenta, depois de rodar o radar:
   python codigo/ferramentas/verifica_mutacoes.py               (fontes ao vivo)
   python codigo/ferramentas/verifica_mutacoes.py --congelado   (IF.data congelado; ver ensaio_ifdata.py)
-Rode depois de mexer nos testes (testes_validacao.py). Leva de 6 a 10 minutos.
+Rode depois de mexer nos testes (testes_validacao.py). Leva de 8 a 14 minutos.
 Saída 0 = todas as adulterações foram pegas.
 """
 import re
@@ -42,6 +42,8 @@ def _prepara(raiz, nome):
     for x in xlsx[-2:]:
         shutil.copy2(x, dst / "relatorios" / x.name)
     shutil.copy2(txt[-1], dst / "relatorios" / txt[-1].name)
+    if txt[-1].with_suffix(".json").exists():              # memória do e-mail (I1)
+        shutil.copy2(txt[-1].with_suffix(".json"), dst / "relatorios" / txt[-1].with_suffix(".json").name)
     return dst, dst / "relatorios" / xlsx[-1].name, dst / "relatorios" / txt[-1].name
 
 
@@ -68,7 +70,9 @@ def _adultera(rodada, xlsx, txt):
                                         lambda m: m.group(1) + str(int(m.group(2)) + 14),
                                         s, count=1, flags=re.M))
         for row in linhas:                     # S2 com 95 pontos (redutor ignorado)
-            seg = v(row, "Segmento individual (lista oficial)") or v(row, "Segmento do conglomerado (IF.data)")
+            segs = [s for s in (v(row, "Segmento individual (lista oficial)"),
+                                v(row, "Segmento do conglomerado (IF.data)")) if s]
+            seg = min(segs) if segs else ""
             if seg == "S2" and v(row, "Produto mais aderente"):
                 row[col["Pontuação"]].value = 95
                 row[col[f"Score {v(row, 'Produto mais aderente')}"]].value = 95
@@ -119,6 +123,46 @@ def _adultera(rodada, xlsx, txt):
                 feitos.add("ab")
         alvos = [("H2", "chaves Pix trocadas no fato"), ("H3", "segmento trocado no fato"),
                  ("H4", "pedido com PE inexistente"), ("H9", "número inventado na abertura")]
+    elif rodada == 6:                          # memória do e-mail: contas, prazos, anexo, plano
+        cs = wb["Contas da semana"]
+        ccol = {c.value: i for i, c in enumerate(cs[1])}
+        linhas_c = list(cs.iter_rows(min_row=2))
+        fora = [r for r in linhas_c if str(r[ccol["No e-mail desta semana"]].value or "").startswith("não")]
+        if fora:                               # conta que já foi 2x ao e-mail volta como ★
+            fora[0][ccol["No e-mail desta semana"]].value = "sim — sinal novo"
+        else:                                  # ou conta com sinal novo some do e-mail
+            linhas_c[0][ccol["No e-mail desta semana"]].value = "não — já esteve em 2 e-mails sem sinal novo"
+        _muda_txt(txt, lambda s: re.sub(r"(PRÓXIMOS PRAZOS REGULATÓRIOS[^\n]*\n)  • [^\n]*\n", r"\1",
+                                        s, count=1))
+        dash = xlsx.parent.parent / "dashboard-bacen.html"
+        dash.write_text(re.sub(r'(<meta name="radar-data" content=")[\d-]+', r"\g<1>2000-01-01",
+                               dash.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+        plano = txt.with_suffix(".json")
+        plano.write_text(re.sub(r'"base": "[\d-]+"', '"base": "2000-01-01"',
+                                plano.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+        alvos = [("I2", "conta com rótulo do e-mail trocado"), ("I4", "prazo de 60 dias sumiu do resumo"),
+                 ("I6", "dashboard de outra execução"), ("I1", "memória com outra base")]
+    elif rodada == 7:                          # memória do e-mail: gatilhos e Novidades
+        gs = wb["Gatilhos SDR"]
+        gcol = {c.value: i for i, c in enumerate(gs[1])}
+        linhas_g = list(gs.iter_rows(min_row=2))
+        novos = [r for r in linhas_g if r[gcol["Novo desde o último e-mail"]].value == "sim"]
+        if novos:                              # gatilho novo desmarcado
+            novos[0][gcol["Novo desde o último e-mail"]].value = None
+        else:                                  # ou gatilho antigo marcado como novo
+            linhas_g[0][gcol["Novo desde o último e-mail"]].value = "sim"
+        nv = wb["Novidades"]
+        ncol = [c.value for c in nv[1]]
+        nv.append([{"Categoria": "Nova autorizada", "Item": "INSTITUICAO INVENTADA S.A.",
+                    "Detalhe": "Banco Múltiplo", "Detectado em": "01/01/2000"}.get(c) for c in ncol])
+        cal = wb["Calendário regulatório"]       # prazo antigo marcado como novo (ou o contrário)
+        kcol = {c.value: i for i, c in enumerate(cal[1])}
+        primeira = next(cal.iter_rows(min_row=2))
+        marca = primeira[kcol["Novo desde o último e-mail"]]
+        marca.value = None if marca.value == "sim" else "sim"
+        alvos = [("I3", "marca de gatilho novo trocada na aba"),
+                 ("I5", "linha de Novidades de execução que não existe"),
+                 ("I4", "marca 'novo no calendário' trocada na aba")]
     else:
         def extra(s):
             i = s.index("PARA AÇÃO") if "PARA AÇÃO" in s else s.index("Na planilha")
@@ -144,7 +188,7 @@ def main():
     escapou = []
     try:
         resultados = []
-        for par in ((1, 2), (3, 4), (5,)):     # 2 de cada vez: não sobrecarregar as APIs do BCB
+        for par in ((1, 2), (3, 4), (5, 6), (7,)):   # 2 de cada vez: não sobrecarregar as APIs do BCB
             procs = []
             for rodada in par:
                 dst, xlsx, txt = _prepara(raiz, f"r{rodada}")

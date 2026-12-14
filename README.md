@@ -25,6 +25,7 @@ prospecção** (pontuação por produto e "Contas da semana").
 | `gatilhos.py` | gatilhos para o SDR (por que ligar agora): fato + fonte + abertura sugerida; ficha das Contas da semana |
 | `regulatorio.py` + `regulatorio.json` | calendário regulatório e o que muda ao subir de segmento — dados curados à mão, com norma e URL oficial |
 | `envio_email.py` | e-mail semanal pelo Amazon SES (conta do clipping), destinatários, aviso ao Operador |
+| `memoria_email.py` | o que o último e-mail ao time já mostrou — base para o e-mail trazer só o que mudou |
 | `pontuacao.py` | pontuação 0-100 por produto Matera e a lista "Contas da semana" (heurística de marketing — pesos editáveis) |
 | `sistemas_coop.py` | sistema cooperativo de cada cooperativa (Sicoob, Sicredi, Cresol…) e Open Finance "via sistema" |
 | `ifdata_indicadores.py` | IF.data relatórios 10/14/5: clientes de crédito (e YoY), carteira PJ micro e pequena, Basileia |
@@ -75,7 +76,27 @@ mais de 120 dias vira aviso.
 Mesma estrutura do clipping: remetente `clipping@matera.com` pelo Amazon SES, com a conta
 do clipping (`ses_conta.txt` dele e a senha no Cofre de Credenciais do Windows — nada de
 credencial no radar). O e-mail leva o resumo de 2 minutos no corpo, as Contas da semana em
-tabela e a planilha anexada.
+tabela e, anexados, a planilha e o **dashboard** (`dashboard-bacen-<data>.html`, página
+estática sem script: quem recebe abre no navegador). O dashboard só vai junto se for da
+mesma execução da planilha.
+
+**O e-mail mostra o que mudou desde o último e-mail ao time** (desde 14/12/2026 — no
+piloto, 9 das 10 contas se repetiam de uma semana para a outra). A planilha continua com o
+estoque completo; o critério de cada linha fica numa coluna própria:
+
+- **Contas da semana** (coluna "No e-mail desta semana"): vão ao e-mail as com sinal novo
+  desde o último envio (★), as que acabaram de entrar na lista e as da 2ª semana do mesmo
+  sinal. Depois de 2 e-mails sem sinal novo, a conta sai do e-mail (o resumo diz quantas).
+- **Gatilhos** (coluna "Novo desde o último e-mail"): cada tipo mostra o total e o nome só
+  do que entrou; quem sai da lista e volta em até 180 dias não conta como novo.
+- **Prazos regulatórios**: confiança alta, com instituição no perfil, vencendo em até 60
+  dias — ou que entraram no calendário. Data com vários prazos vira uma linha só.
+- **Novidades**: cobrem desde o último e-mail. Se houve execução que o time não recebeu
+  (manual no meio da semana, ou a segunda que ficou só com o Operador), os eventos dela
+  entram no e-mail seguinte — coluna "Detectado em".
+- A memória fica em `historico/ultimo-envio.json` e só muda quando o e-mail vai para a
+  **lista** (teste, simulação e semana só do Operador não contam). Apagar o arquivo faz o
+  próximo e-mail sair completo, como na primeira vez.
 
 - **Destinatários**: `destinatarios.xlsx` na raiz (fora do git), colunas Nome | E-mail |
   Campo, com Campo = Para, Cc, Cco ou **Operador**. O Operador recebe os avisos e o teste.
@@ -86,7 +107,7 @@ tabela e a planilha anexada.
   agendada rodem ao mesmo tempo.
 
 ```
-python codigo/atualizar_mapeamento_bacen.py --agendar        # cria a tarefa (seg 11:00, roda ao ligar)
+python codigo/atualizar_mapeamento_bacen.py --agendar        # cria a tarefa (seg 11:00, roda ao ligar, também na bateria)
 python codigo/atualizar_mapeamento_bacen.py --desagendar     # remove a tarefa
 python codigo/atualizar_mapeamento_bacen.py --testar-email   # última planilha só para o Operador
 python codigo/atualizar_mapeamento_bacen.py --enviar         # última planilha para a lista
@@ -104,23 +125,25 @@ pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" --paths codi
   --hidden-import pontuacao --hidden-import sistemas_coop --hidden-import ifdata_indicadores ^
   --hidden-import juros_modalidades --hidden-import openfinance_detalhe --hidden-import contratos ^
   --hidden-import envio_email --hidden-import keyring --hidden-import gatilhos --hidden-import regulatorio ^
+  --hidden-import copia_ifdata --hidden-import memoria_email ^
   codigo/atualizar_mapeamento_bacen.py
 ```
 
-Validação dos dados: `python codigo/testes_validacao.py` — 77 testes em 8 camadas
+Validação dos dados: `python codigo/testes_validacao.py` — 84 testes em 9 camadas
 (integridade, consistência entre abas, reverificação contra as APIs do BCB ao vivo, âncoras
 de mercado, caça a erros, cobertura das abas + pisos de preenchimento, e priorização —
 pontuação, contas da semana, série histórica e os indicadores novos reconferidos linha a
-linha no IF.data — e gatilhos para o SDR, fichas, aberturas e calendário regulatório). Rode
-após qualquer mudança no gerador; depois de mexer nos testes, rode também
-`codigo/ferramentas/verifica_mutacoes.py` (17 adulterações em 5 rodadas, todas têm de ser pegas).
+linha no IF.data — gatilhos para o SDR, fichas, aberturas e calendário regulatório, e o
+e-mail: só o que mudou, memória do último envio e anexos). Rode após qualquer mudança no
+gerador; depois de mexer nos testes, rode também `codigo/ferramentas/verifica_mutacoes.py`
+(22 adulterações em 7 rodadas, todas têm de ser pegas).
 
 ### Ferramentas de manutenção (`codigo/ferramentas/`)
 
 | Ferramenta | Para quê |
 |---|---|
 | `ensaio_ifdata.py` | Roda o gerador e os testes numa **cópia** da ferramenta com o IF.data congelado, para validar mudanças quando a API do IF.data está fora (aconteceu de 30/11 a 04/12/2026). A cópia fica em `historico/copia-ifdata/` e **o gerador a renova sozinho quando chega trimestre novo** (`copia_ifdata.py`); `congelar` força a renovação à mão; `copiar <pasta>` cria a cópia isolada; `gerador <pasta>` e `testes <pasta>` rodam nela. No ensaio, o teste D7 não prova nada (compara o cache com ele mesmo). |
-| `verifica_mutacoes.py` | O teste dos testes: adultera planilha e resumo de 4 formas em cópias temporárias e exige que cada adulteração derrube o teste que a protege. Rode depois de mexer em `testes_validacao.py` (6 a 10 min; `--congelado` usa o IF.data congelado). |
+| `verifica_mutacoes.py` | O teste dos testes: adultera planilha, resumo, dashboard e memória do e-mail em 7 rodadas, em cópias temporárias, e exige que cada adulteração derrube o teste que a protege. Rode depois de mexer em `testes_validacao.py` (8 a 14 min; `--congelado` usa o IF.data congelado). |
 
 ```
 python codigo/ferramentas/ensaio_ifdata.py congelar
@@ -181,7 +204,10 @@ oficial do Open Finance Brasil. Detalhe de endpoints e formatos nos comentários
 - Os arquivos gerados (`relatorios/`, dashboard), caches (`historico/`) e o `.exe`
   **não são versionados** (ver `.gitignore`) — este repo guarda a ferramenta, não os dados.
 - O S1–S5 aparece em duas colunas de propósito (enquadramento individual da lista
-  oficial × visão de conglomerado do IF.data) — ver seção 5 do manual antes de usar.
+  oficial × visão de conglomerado do IF.data) — ver seção 5 do manual antes de usar. Para o
+  perfil (fora S1/S2), a pontuação e a ficha vale o **mais alto** das duas: as fontes saem
+  em datas diferentes, e em 14/12/2026 o Banco C6 já era S2 no IF.data de 09/2026 e ainda S3
+  na lista oficial de junho — entrava como conta nº 1 da semana.
 - Pontuação, "Fit Matera" e "Contas da semana" são heurística de marketing, não dado do BCB.
   Os pesos não são calibrados com a carteira de clientes da Matera (decisão de projeto).
 - Dados declaratórios das instituições ao BCB; citar fonte e data-base em conteúdo público.

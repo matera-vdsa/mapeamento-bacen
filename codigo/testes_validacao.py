@@ -10,6 +10,8 @@ Roda contra a planilha mais recente e valida em 7 camadas:
   E. Caça a erros  — regressões de bugs já vistos (zeros à esquerda, nome de PF, eventos duplos)
   F. Abas e pisos  — Novidades, resumo, fila, dicionário, Leia-me e preenchimento das colunas
   G. Priorização   — pontuação, contas da semana, série histórica e os módulos de dados novos
+  H. Gatilhos      — gatilhos para o SDR, fichas e calendário regulatório
+  I. E-mail        — o que mudou desde o último e-mail: contas, gatilhos, prazos, memória, anexos
 
 Uso: python testes_validacao.py
 Saída: relatório PASS/FAIL por teste + detalhes de cada divergência encontrada.
@@ -651,7 +653,11 @@ def main():
         IGNORAR = ("Referência", "Fonte com problema")
         # par (categoria, item): antes só as CONTAGENS por categoria eram comparadas, então
         # um evento trocado por outro dentro da mesma categoria passava
-        par_aba = collections.Counter((n["Categoria"], str(n["Item"])) for n in nov
+        # a aba cobre desde o último e-mail: aqui só as linhas DESTA execução (as de
+        # execuções que não foram enviadas são conferidas no I5, contra o replay)
+        data_hoje_br = dt.date.fromisoformat(e_hoje["data"]).strftime("%d/%m/%Y")
+        nov_hoje = [n for n in nov if n.get("Detectado em", data_hoje_br) in (data_hoje_br, "", None)]
+        par_aba = collections.Counter((n["Categoria"], str(n["Item"])) for n in nov_hoje
                                       if n["Categoria"] not in IGNORAR)
         par_rec = collections.Counter((n["Categoria"], str(n["Item"])) for n in recalc
                                       if n["Categoria"] not in IGNORAR)
@@ -698,10 +704,27 @@ def main():
         # contas: mesma ordem, nome, produto e pontuação, nos DOIS sentidos
         contas_aba = [c for c in le_aba(wb, "Contas da semana") if c.get("CNPJ raiz")] \
             if "Contas da semana" in wb.sheetnames else []
-        contas_txt = _re2.findall(r"^\s+(\d+)\. (?:★ )?(.+?) \(.+\) — (.+) (\d+)$", corpo, _re2.M)
+        # com a memória do e-mail, o resumo traz só as marcadas "sim" (a aba tem todas)
+        col_mail = "No e-mail desta semana"
+        com_memoria = any(col_mail in c for c in contas_aba)
+        if com_memoria:
+            ocultas_aba = [c for c in contas_aba if not str(c.get(col_mail) or "").startswith("sim")]
+            contas_aba = [c for c in contas_aba if str(c.get(col_mail) or "").startswith("sim")]
+            m_oc = _re2.search(r"\((\d+) conta\(s\) da lista sem sinal novo", corpo)
+            if (int(m_oc.group(1)) if m_oc else 0) != len(ocultas_aba):
+                err2.append(f"contas fora do e-mail: resumo {m_oc and m_oc.group(1)}, aba {len(ocultas_aba)}")
+        contas_txt = _re2.findall(r"^\s+(\d+)\. (★ |\[\d+ª semana\] )?(.+?) \(.+\) — (.+) (\d+)$",
+                                  corpo, _re2.M)
         if len(contas_txt) != len(contas_aba):
             err2.append(f"contas: {len(contas_txt)} no resumo, {len(contas_aba)} na aba")
-        for (pos, nome, prod, pts), c in zip(contas_txt, contas_aba):
+        for (pos, marca, nome, prod, pts), c in zip(contas_txt, contas_aba):
+            if com_memoria:
+                rot = str(c.get(col_mail) or "")
+                m_sem = _re2.search(r"(\d+)ª semana", rot)
+                esperada = ("★ " if rot == "sim — sinal novo"
+                            else f"[{m_sem.group(1)}ª semana] " if m_sem else "")
+                if marca != esperada:
+                    err2.append(f"conta {pos}: marca '{marca}' no resumo, aba diz '{rot}'")
             if (nome, prod, int(pts)) != (_ger._curto(str(c["Conta"])), c["Produto sugerido"], c["Pontuação"]):
                 err2.append(f"conta {pos}: resumo '{nome} {prod} {pts}' != aba "
                             f"'{_ger._curto(str(c['Conta']))} {c['Produto sugerido']} {c['Pontuação']}'")
@@ -869,7 +892,10 @@ def main():
     TIPOS_SIS = ("Banco Múltiplo Cooperativo", "Confederação de Serviços")
 
     def seg_de(a):
-        return a["Segmento individual (lista oficial)"] or a["Segmento do conglomerado (IF.data)"] or ""
+        # o mais alto das duas fontes (S1 > S5) — a mesma regra de pontuacao.segmento_do_perfil
+        segs = [s for s in (a["Segmento individual (lista oficial)"],
+                            a["Segmento do conglomerado (IF.data)"]) if s in ("S1", "S2", "S3", "S4", "S5")]
+        return min(segs) if segs else ""
 
     def eh_entidade_de_sistema(a):
         return (a["Tipo de entidade (BCB)"] in TIPOS_SIS
@@ -1520,6 +1546,223 @@ def main():
     db_copia = json.loads(man.read_text(encoding="utf-8")).get("data_base") if man.exists() else None
     teste(f"H11 cópia congelada do IF.data em dia (cópia {db_copia}, planilha {anomes})",
           db_copia == anomes, "rode: python codigo/ferramentas/ensaio_ifdata.py congelar")
+
+
+    # ================= I. E-MAIL: SÓ O QUE MUDOU DESDE O ÚLTIMO E-MAIL =================
+    print("--- I. E-mail: o que mudou desde o último e-mail")
+    sys.path.insert(0, str(PASTA / "codigo"))
+    import memoria_email as _me
+    import re as _rei
+    txt_i = sorted((PASTA / "relatorios").glob("novidades-*.txt"))[-1]
+    corpo_i = txt_i.read_text(encoding="utf-8")
+    plano_i = _me.le_plano(txt_i)
+    base_i = _me.le_ultimo_envio(PASTA, data_planilha)
+    contas_i = [c for c in le_aba(wb, "Contas da semana") if c.get("CNPJ raiz")] \
+        if "Contas da semana" in wb.sheetnames else []
+
+    # I1 — o .json da memória está ao lado do resumo e é desta execução, com a mesma base
+    teste("I1 memória do e-mail gravada ao lado do resumo, desta execução e com a mesma base",
+          bool(plano_i) and plano_i.get("data") == data_planilha.isoformat()
+          and plano_i.get("base") == (base_i or {}).get("data")
+          and txt_i.stem[-10:] == data_planilha.isoformat(),
+          f"plano={plano_i and (plano_i.get('data'), plano_i.get('base'))} | base atual="
+          f"{(base_i or {}).get('data')} | resumo {txt_i.name}")
+
+    # I2 — cada conta tem o rótulo que os eventos e a memória mandam (recalculado aqui)
+    def datas_do_porque(txt):
+        out = []
+        for m in _rei.finditer(r"\((\d{2})/(\d{2})\)", str(txt or "")):
+            dia, mes = int(m.group(1)), int(m.group(2))
+            ano = data_planilha.year if mes <= data_planilha.month else data_planilha.year - 1
+            out.append(dt.date(ano, mes, dia))
+        return out
+    err = []
+    base_d = dt.date.fromisoformat(base_i["data"]) if base_i else None
+    mem_c = (base_i or {}).get("contas") or {}
+    for c in contas_i:
+        rot = str(c.get(_me.COL_CONTA) or "")
+        novo = base_d is not None and any(d > base_d for d in datas_do_porque(c.get("Por que agora")))
+        vezes_ant = (mem_c.get(c["CNPJ raiz"]) or {}).get("vezes")
+        if base_d is None:
+            esperado = _me.PRIMEIRO
+        elif novo:
+            esperado = _me.NOVO
+        elif vezes_ant:
+            esperado = (_me.rotulo_semana(vezes_ant + 1) if vezes_ant + 1 <= _me.SEMANAS_NO_EMAIL
+                        else _me.FORA)
+        else:
+            esperado = _me.ENTROU
+        if rot != esperado:
+            err.append((c["Conta"], rot, esperado))
+    teste(f"I2 contas: rótulo do e-mail bate com eventos e memória ({len(contas_i)} contas, base "
+          f"{base_i and base_i['data']})", not err, str(err[:3]))
+
+    # I3 — gatilhos: 'novo' = fora de todo e-mail dos últimos 180 dias; o resumo cita
+    #      exatamente esses, com o total e a contagem certos por tipo
+    gat_i = [g for g in (le_aba(wb, "Gatilhos SDR") if "Gatilhos SDR" in wb.sheetnames else [])
+             if g.get("Gatilho")]
+    corte_i = (data_planilha - dt.timedelta(days=_me.DIAS_MEMORIA)).isoformat()
+    mem_g = {k for k, v in ((base_i or {}).get("gatilhos") or {}).items() if str(v) >= corte_i}
+    tem_mem_g = bool(base_i) and isinstance(base_i.get("gatilhos"), dict)
+    err = []
+    for g in gat_i:
+        g2 = dict(g, **{"CNPJ raiz": g.get("CNPJ raiz") or ""})
+        esperado = "sim" if tem_mem_g and _me.chave_gatilho(g2) not in mem_g else ""
+        if (g.get(_me.COL_NOVO) or "") != esperado:
+            err.append((g["Gatilho"], g["Conta"], g.get(_me.COL_NOVO), esperado))
+    por_tipo = collections.OrderedDict()
+    for g in gat_i:
+        por_tipo.setdefault(g["Gatilho"], []).append(g)
+    if base_i and "GATILHOS PARA PROSPECÇÃO" in corpo_i:
+        bloco = corpo_i.split("GATILHOS PARA PROSPECÇÃO", 1)[1].split("\n\n", 1)[0]
+        citados = {}
+        for m in _rei.finditer(r"^\s+• (.+?): (\d+) \(\+(\d+) novos?: (.+?)( …)?\)$", bloco, _rei.M):
+            citados[m.group(1)] = (int(m.group(2)), int(m.group(3)), m.group(4))
+        for tipo_g, itens in por_tipo.items():
+            novos = [i for i in itens if i.get(_me.COL_NOVO) == "sim"]
+            if not novos:
+                if tipo_g in citados:
+                    err.append((tipo_g, "citado no resumo sem entrada nova"))
+                elif f"{tipo_g} ({len(itens)})" not in bloco and "nenhuma entrada nova" not in bloco:
+                    err.append((tipo_g, "sumiu do resumo (nem na linha 'sem entrada nova')"))
+                continue
+            if tipo_g not in citados:
+                err.append((tipo_g, f"{len(novos)} novo(s) na aba, nada no resumo"))
+                continue
+            total, n_novos, nomes = citados[tipo_g]
+            if (total, n_novos) != (len(itens), len(novos)):
+                err.append((tipo_g, f"resumo {total}/+{n_novos}, aba {len(itens)}/+{len(novos)}"))
+            # nome pode ter vírgula ("Crédito, Financiamento E Investimento"): compara a linha
+            if nomes != ", ".join(_ger._curto(str(i["Conta"])) for i in novos[:4]):
+                err.append((tipo_g, f"nomes do resumo '{nomes[:60]}' != aba"))
+        if set(citados) - set(por_tipo):
+            err.append(("resumo cita tipo que não está na aba", sorted(set(citados) - set(por_tipo))))
+    teste(f"I3 gatilhos novos: marca da aba e linhas do resumo ({sum(1 for g in gat_i if g.get(_me.COL_NOVO) == 'sim')} novos de {len(gat_i)})",
+          not err, str(err[:3]))
+
+    # I4 — prazos do resumo = seleção da regra (alta, com instituição no perfil, até 60 dias
+    #      ou novo no calendário), sem faltar nem sobrar data
+    cal_i = [c for c in (le_aba(wb, "Calendário regulatório") if "Calendário regulatório" in wb.sheetnames else [])
+             if c.get("Prazo")]
+    sel = _me.prazos_do_email(cal_i)
+    datas_sel = collections.Counter(c["Prazo"] for c in sel)
+    bloco = (corpo_i.split("PRÓXIMOS PRAZOS REGULATÓRIOS", 1)[1].split("\n\n", 1)[0]
+             if "PRÓXIMOS PRAZOS REGULATÓRIOS" in corpo_i else "")
+    err = []
+    datas_txt = {}
+    for m in _rei.finditer(r"^\s+• (\d{2}/\d{2}/\d{4}) — (?:(\d+) prazos: )?", bloco, _rei.M):
+        datas_txt[m.group(1)] = int(m.group(2) or 1)
+    if datas_txt != dict(datas_sel):
+        err.append(f"resumo {datas_txt} != regra {dict(datas_sel)}")
+    if any(c.get("Confiança") != "alta" or not c.get(_me.COL_RECORTE) for c in sel):
+        err.append("prazo de confiança não alta ou sem instituição no perfil no e-mail")
+    mem_p = {k for k, v in ((base_i or {}).get("prazos") or {}).items() if str(v) >= corte_i}
+    for c in cal_i:
+        esperado = "sim" if base_i and mem_p and _me.chave_prazo(c) not in mem_p else ""
+        if (c.get(_me.COL_NOVO) or "") != esperado:
+            err.append(f"marca 'novo' do prazo {c['Prazo']} {c['Tema']}: aba '{c.get(_me.COL_NOVO)}', esperado '{esperado}'")
+            break
+    teste(f"I4 prazos do resumo seguem a regra ({len(sel)} prazo(s) em {len(datas_sel)} data(s))",
+          not err, str(err[:2]))
+
+    # I5 — Novidades: linhas de execuções não enviadas = replay daquelas execuções; sem
+    #      execução intermediária, toda linha de evento é desta execução
+    inter_i = (plano_i or {}).get("intermediarias") or []
+    nov_i = le_aba(wb, "Novidades")
+    hoje_br = data_planilha.strftime("%d/%m/%Y")
+    err = []
+    datas_linhas = collections.Counter(n.get("Detectado em") for n in nov_i
+                                       if n["Categoria"] not in ("Referência", "Primeira execução", "Sem novidades"))
+    esperadas = {hoje_br} | {dt.date.fromisoformat(d).strftime("%d/%m/%Y") for d in inter_i}
+    if set(datas_linhas) - esperadas:
+        err.append(f"linhas com data fora desta execução e das intermediárias: {sorted(set(datas_linhas) - esperadas)}")
+    if inter_i:
+        estados_i = [json.loads(p.read_text(encoding="utf-8"))
+                     for p in sorted((PASTA / "historico").glob("estado-*.json"))]
+        rep = dict(_ger.replay_novidades(estados_i))
+        for d in inter_i:
+            d_br = dt.date.fromisoformat(d).strftime("%d/%m/%Y")
+            ab = collections.Counter((n["Categoria"], str(n["Item"])) for n in nov_i
+                                     if n.get("Detectado em") == d_br)
+            re_ = collections.Counter((n["Categoria"], str(n["Item"])) for n in rep.get(d, [])
+                                      if n["Categoria"] not in ("Referência", "Primeira execução", "Sem novidades"))
+            if ab != re_:
+                err.append(f"{d_br}: aba {sum(ab.values())} linhas, replay {sum(re_.values())}")
+    teste(f"I5 Novidades cobrem desde o último e-mail (execuções intermediárias: {inter_i or 'nenhuma'})",
+          not err, str(err[:2]))
+
+    # I6 — dashboard anexável: é desta execução (o e-mail só anexa se for) e não manda
+    #      procurar a planilha numa pasta que quem recebe não tem
+    dash_i = PASTA / "dashboard-bacen.html"
+    html_i = dash_i.read_text(encoding="utf-8") if dash_i.exists() else ""
+    m = _rei.search(r'<meta name="radar-data" content="([\d-]+)">', html_i)
+    teste("I6 dashboard desta execução, sem script e sem 'nesta mesma pasta' (vai anexo ao e-mail)",
+          bool(m) and m.group(1) == data_planilha.isoformat() and "<script" not in html_i.lower()
+          and "nesta mesma pasta" not in html_i,
+          f"radar-data={m and m.group(1)} | planilha {data_planilha}")
+
+    # I7 — regras da memória do e-mail em cenários fixos (sem rede, pasta temporária)
+    import tempfile
+    err = []
+    D = dt.date
+
+    def ev(*datas):
+        return [{"data": x} for x in datas]
+    conta = {"Conta": "X", "CNPJ raiz": "11111111", "Pontuação": 50, "Por que agora": ""}
+    with tempfile.TemporaryDirectory() as tmp:
+        p1 = _me.planeja([conta], {"11111111": ev(D(2027, 1, 4))}, [], [], None, D(2027, 1, 4))
+        if p1["contas"][0][_me.COL_CONTA] != _me.PRIMEIRO:
+            err.append("1º e-mail sem 'sim'")
+        _me.promove(tmp, dict(p1, data="2027-01-04"), "t")
+        b = _me.le_ultimo_envio(tmp, D(2027, 1, 11))
+        p2 = _me.planeja([conta], {"11111111": ev(D(2027, 1, 4))}, [], [], b, D(2027, 1, 11))
+        if p2["contas"][0][_me.COL_CONTA] != _me.rotulo_semana(2):
+            err.append(f"2º e-mail sem sinal novo deveria ser 2ª semana: {p2['contas'][0][_me.COL_CONTA]}")
+        _me.promove(tmp, dict(p2, data="2027-01-11"), "t")
+        b = _me.le_ultimo_envio(tmp, D(2027, 1, 18))
+        p3 = _me.planeja([conta], {"11111111": ev(D(2027, 1, 4))}, [], [], b, D(2027, 1, 18))
+        if p3["contas"][0][_me.COL_CONTA] != _me.FORA:
+            err.append("3º e-mail sem sinal novo deveria sair do e-mail")
+        p3b = _me.planeja([conta], {"11111111": ev(D(2027, 1, 4), D(2027, 1, 15))}, [], [], b, D(2027, 1, 18))
+        if p3b["contas"][0][_me.COL_CONTA] != _me.NOVO:
+            err.append("evento de execução intermediária (15/01) deveria ser sinal novo")
+        outra = dict(conta, **{"CNPJ raiz": "22222222"})
+        p3c = _me.planeja([outra], {"22222222": ev(D(2027, 1, 2))}, [], [], b, D(2027, 1, 18))
+        if p3c["contas"][0][_me.COL_CONTA] != _me.ENTROU:
+            err.append("conta nova na lista com sinal antigo deveria ser 'entrou na lista'")
+        # reenvio no mesmo dia: a base continua a do envio anterior
+        if (_me.le_ultimo_envio(tmp, D(2027, 1, 11)) or {}).get("data") != "2027-01-04":
+            err.append("rodada no dia do envio deveria comparar com o envio anterior")
+        _me.promove(tmp, dict(p2, data="2027-01-11"), "t2")
+        if (_me.le_ultimo_envio(tmp, D(2027, 1, 11)) or {}).get("data") != "2027-01-04":
+            err.append("reenvio no mesmo dia perdeu a base anterior")
+        ok_velho, _ = _me.promove(tmp, dict(p1, data="2027-01-04"), "t")
+        if ok_velho:
+            err.append("promoveu e-mail mais velho por cima do mais novo")
+        # gatilho que sai por uma semana e volta não é novo; o que nunca foi a e-mail é
+        g = {"Gatilho": "Subiu de segmento", "CNPJ raiz": "33333333", "Conta": "Y"}
+        g_novo = {"Gatilho": "Subiu de segmento", "CNPJ raiz": "44444444", "Conta": "Z"}
+        q1 = _me.planeja([], {}, [g], [], b, D(2027, 1, 18))
+        _me.promove(tmp, dict(q1, data="2027-01-18"), "t")
+        q2 = _me.planeja([], {}, [], [], _me.le_ultimo_envio(tmp, D(2027, 1, 25)), D(2027, 1, 25))
+        _me.promove(tmp, dict(q2, data="2027-01-25"), "t")
+        q3 = _me.planeja([], {}, [g, g_novo], [], _me.le_ultimo_envio(tmp, D(2027, 2, 1)), D(2027, 2, 1))
+        marcas = [x[_me.COL_NOVO] for x in q3["gatilhos"]]
+        if marcas != ["", "sim"]:
+            err.append(f"gatilho que voltou / gatilho novo: {marcas}")
+    # prazos: só alta, com instituição no perfil, até 60 dias ou novo no calendário até 1 ano
+    def pz(dias, conf="alta", rec=10, novo=""):
+        return {"Prazo": "x", "Dias até o prazo": dias, "Confiança": conf, _me.COL_RECORTE: rec, _me.COL_NOVO: novo}
+    sel_t = _me.prazos_do_email([pz(10), pz(10, conf="media"), pz(10, rec=0), pz(90), pz(90, novo="sim"),
+                                 pz(400, novo="sim"), pz(-1)])
+    if [(c["Dias até o prazo"], c[_me.COL_NOVO]) for c in sel_t] != [(10, ""), (90, "sim")]:
+        err.append(f"seleção de prazos: {[(c['Dias até o prazo'], c[_me.COL_NOVO]) for c in sel_t]}")
+    inter_t = _me.execucoes_intermediarias([("2027-01-04", 1), ("2027-01-06", 2), ("2027-01-11", 3)],
+                                           {"data": "2027-01-04"}, D(2027, 1, 11))
+    if [d for d, _ in inter_t] != ["2027-01-06"]:
+        err.append(f"execuções intermediárias: {inter_t}")
+    teste("I7 regras da memória do e-mail (2 semanas, sinal novo, reenvio, gatilho que volta, prazos)",
+          not err, str(err[:3]))
 
     # ================= RESUMO =================
     total = len(RESULTADOS)
