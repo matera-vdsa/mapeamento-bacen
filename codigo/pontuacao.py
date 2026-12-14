@@ -403,6 +403,8 @@ def contas_da_semana(linhas, scores_por_cnpj, eventos_por_cnpj, hoje, n=10, dias
         seg = segmento_do_perfil(linha)
         if seg in ("S1", "S2"):
             continue
+        if linha.get("Salesforce"):          # cliente ou em negociação: não é prospecção
+            continue
         tipo = linha.get("Tipo de entidade (BCB)") or ""
         if tipo in TIPOS_DE_SISTEMA_COOP or linha.get("Classe da cooperativa") in ("Central", "Confederação"):
             continue

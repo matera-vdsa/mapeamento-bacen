@@ -12,6 +12,8 @@ Roda contra a planilha mais recente e valida em 7 camadas:
   G. Priorização   — pontuação, contas da semana, série histórica e os módulos de dados novos
   H. Gatilhos      — gatilhos para o SDR, fichas e calendário regulatório
   I. E-mail        — o que mudou desde o último e-mail: contas, gatilhos, prazos, memória, anexos
+  J. Normas        — normas novas do BCB conferidas na busca de normas ao vivo
+  K. Salesforce    — clientes e negociações fora da prospecção (pasta crm, relida aqui)
 
 Uso: python testes_validacao.py
 Saída: relatório PASS/FAIL por teste + detalhes de cada divergência encontrada.
@@ -1053,6 +1055,8 @@ def main():
                 err.append((c["Conta"][:30], f"segmento {seg_de(a)}"))
             if eh_entidade_de_sistema(a):
                 err.append((c["Conta"][:30], "entidade de sistema cooperativo"))
+            if a.get("Salesforce"):
+                err.append((c["Conta"][:30], f"Salesforce: {a['Salesforce']}"))
             if c["Pontuação"] != a["Pontuação"] or c["Produto sugerido"] != a["Produto mais aderente"]:
                 err.append((c["Conta"][:30], "pontuação/produto diferente da aba Autorizadas"))
             if (c["Pontuação"] or 0) < 40:
@@ -1069,6 +1073,7 @@ def main():
             u = ult_evento(a)
             if (a["CNPJ raiz"] and u and (data_planilha - u).days < 90
                     and seg_de(a) not in ("S1", "S2") and not eh_entidade_de_sistema(a)
+                    and not a.get("Salesforce")
                     and isinstance(a["Pontuação"], int) and a["Pontuação"] >= 40):
                 elegiveis.append(((u, a["Pontuação"]), str(a["CNPJ raiz"]).zfill(8), a["Nome"]))
         corte = chaves_ordem[-1] if len(contas_g) >= 10 and chaves_ordem else (dt.date.min, -1)
@@ -1612,7 +1617,8 @@ def main():
             err.append((g["Gatilho"], g["Conta"], g.get(_me.COL_NOVO), esperado))
     por_tipo = collections.OrderedDict()
     for g in gat_i:
-        por_tipo.setdefault(g["Gatilho"], []).append(g)
+        if not g.get("Salesforce"):
+            por_tipo.setdefault(g["Gatilho"], []).append(g)
     if base_i and "GATILHOS PARA PROSPECÇÃO" in corpo_i:
         bloco = corpo_i.split("GATILHOS PARA PROSPECÇÃO", 1)[1].split("\n\n", 1)[0]
         citados = {}
@@ -1763,6 +1769,279 @@ def main():
         err.append(f"execuções intermediárias: {inter_t}")
     teste("I7 regras da memória do e-mail (2 semanas, sinal novo, reenvio, gatilho que volta, prazos)",
           not err, str(err[:3]))
+
+    # ================= J. NORMAS NOVAS DO BCB =================
+    print("--- J. Normas novas do BCB (busca de normas ao vivo)")
+    import normas_bcb as _nb
+    import re
+    import unicodedata as _ud
+    normas_j = [n for n in (le_aba(wb, "Normas do BCB") if "Normas do BCB" in wb.sheetnames else [])
+                if n.get("Norma")]
+    TIPOS_J = ("Resolução CMN", "Resolução BCB", "Resolução Conjunta", "Instrução Normativa BCB",
+               "Circular", "Carta Circular")
+    ABREV_J = {"Resolução CMN": "Res. CMN", "Resolução BCB": "Res. BCB", "Resolução Conjunta": "Res. Conjunta",
+               "Instrução Normativa BCB": "IN BCB", "Circular": "Circular", "Carta Circular": "Carta Circular"}
+
+    def nt(s):          # 'Resolução CMN N° 5.354' == 'Resolução CMN nº 5.354'
+        s = "".join(c for c in _ud.normalize("NFKD", str(s or "")) if not _ud.combining(c)).lower()
+        return re.sub(r"\bn[o°]\b\.?|\bn[o°](?=\s)", "n", s.replace("°", "o")).replace(" ", "")
+
+    # J1 — leitor próprio da busca de normas (não usa normas_bcb): toda norma da aba existe lá,
+    #      com a mesma data; e nenhuma norma acompanhada, publicada antes do dia da planilha e
+    #      dentro da janela, ficou fora da aba
+    inicio_j = data_planilha - dt.timedelta(days=_nb.DIAS_JANELA - 1)
+    vivas, pagina, falhou = {}, 0, ""
+    while pagina < 6:
+        try:
+            r = requests.get("https://www.bcb.gov.br/api/search/app/normativos/buscanormativos",
+                             params={"querytext": "ContentType:normativo AND contentSource:normativos",
+                                     "rowlimit": 200, "startrow": 200 * pagina,
+                                     "sortlist": "Data1OWSDATE:descending"}, headers=HEADERS, timeout=120)
+            linhas_j = r.json()["Rows"]
+        except Exception as e:                                   # noqa: BLE001
+            falhou = f"{e.__class__.__name__}"
+            break
+        for x in linhas_j:
+            m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", str(x.get("RefinableString01") or ""))
+            if not m:
+                continue
+            d = dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+            if (x.get("TipodoNormativoOWSCHCS") in TIPOS_J and str(x.get("RevogadoOWSBOOL")) != "1"
+                    and str(x.get("CanceladoOWSBOOL")) != "1"):
+                vivas[nt(x["title"])] = d
+        if len(linhas_j) < 200 or (m and d < inicio_j):
+            break
+        pagina += 1
+    err = []
+    if falhou:
+        err.append(f"busca de normas fora do ar no teste: {falhou}")
+    else:
+        for n in normas_j:
+            d_aba = dt.datetime.strptime(str(n["Publicada em"]), "%d/%m/%Y").date()
+            if vivas.get(nt(n["Norma"])) != d_aba:
+                err.append(f"{n['Norma']}: aba {d_aba}, busca {vivas.get(nt(n['Norma']))}")
+            if not str(n.get("Link") or "").startswith("https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?"):
+                err.append(f"{n['Norma']}: link fora do site do BCB")
+        na_aba = {nt(n["Norma"]) for n in normas_j}
+        faltando = [t for t, d in vivas.items() if inicio_j < d < data_planilha and t not in na_aba]
+        if faltando:
+            err.append(f"{len(faltando)} norma(s) da busca fora da aba: {faltando[:3]}")
+    teste(f"J1 aba Normas do BCB = busca de normas ao vivo ({len(normas_j)} normas, janela de "
+          f"{_nb.DIAS_JANELA} dias)", not err, str(err[:3]))
+
+    # J2 — o e-mail cita exatamente as marcadas 'sim', novas desde o último e-mail, com
+    #      produto Matera e não internas, no máximo 8, na mesma ordem da aba
+    col_e = "No e-mail desta semana"
+    sim_j = [n for n in normas_j if n.get(col_e) == "sim"]
+    mem_n = (base_i or {}).get("normas")
+    base_dj = dt.date.fromisoformat(base_i["data"]) if base_i else None
+    err = []
+    for n in normas_j:
+        d_aba = dt.datetime.strptime(str(n["Publicada em"]), "%d/%m/%Y").date()
+        tipo, numero = str(n["Norma"]).split(" nº ")
+        chave_j = f"{tipo}|{int(numero.replace('.', ''))}"
+        if base_dj is None:
+            novo = (data_planilha - d_aba).days <= 7
+        elif isinstance(mem_n, dict):
+            novo = chave_j not in {k for k, v in mem_n.items() if str(v) >= corte_i}
+        else:
+            novo = d_aba >= base_dj
+        if (n.get("Novo desde o último e-mail") == "sim") != novo:
+            err.append(f"{n['Norma']}: marca 'novo' errada")
+        relevante = not str(n["Produto Matera provável"]).startswith("—")
+        if n.get(col_e) == "sim" and not (novo and relevante):
+            err.append(f"{n['Norma']}: no e-mail sem ser nova e com produto")
+    if len(sim_j) > _nb.MAX_NO_EMAIL:
+        err.append(f"{len(sim_j)} normas no e-mail (máximo {_nb.MAX_NO_EMAIL})")
+    bloco = (corpo_i.split("NORMAS NOVAS DO BCB", 1)[1].split("\n\n", 1)[0]
+             if "NORMAS NOVAS DO BCB" in corpo_i else "")
+    citadas = re.findall(r"^\s+• \d{2}/\d{2} — (.+?) \(", bloco, re.M)
+    esperadas = [f"{ABREV_J[str(n['Norma']).split(' nº ')[0]]} {str(n['Norma']).split(' nº ')[1]}" for n in sim_j]
+    if citadas != esperadas:
+        err.append(f"resumo cita {citadas[:3]}, aba marca {esperadas[:3]}")
+    teste(f"J2 normas do e-mail: novas, com produto Matera e iguais à aba ({len(sim_j)} no e-mail)",
+          not err, str(err[:3]))
+
+    # J3 — regras fixas: classificação, tipos, revogada, norma interna e norma alterada
+    err = []
+    casos = [("Altera o leiaute do Documento 6209 para remessa de informações relativas a pagamentos de varejo",
+              {"Pagamentos", "RegTech"}, False),
+             ("Institui a Política de Gestão da Continuidade de Negócios do Banco Central do Brasil – PGCN-BCB.",
+              set(), True),
+             ("Altera o Regulamento do Programa de Assistência à Saúde dos Servidores do Banco Central do Brasil.",
+              set(), True),
+             ("Dispõe sobre os critérios gerais para elaboração e remessa de documentos contábeis", {"RegTech"}, False),
+             ("Autoriza a utilização de Conta de Liquidação no Proagro.", set(), False)]
+    for ementa, esperado, interna in casos:
+        p, i = _nb.classifica(ementa)
+        if set(p) != esperado or i != interna:
+            err.append(f"classifica({ementa[:40]}…) = {p}, {i}")
+
+    def fake_fetch(url, params):
+        q = params.get("querytext", "")
+        if "title:" in q:
+            return {"Rows": [{"title": "Resolução CMN N° 4.995", "AssuntoNormativoOWSMTXT":
+                              "Limite das operações de crédito com o setor público."}]}
+        hoje_br = data_planilha.strftime("%d/%m/%Y")
+        base_row = {"RevogadoOWSBOOL": "0", "CanceladoOWSBOOL": "0", "RefinableString01": f"string;#{hoje_br} 10:00",
+                    "data": data_planilha.isoformat() + "T13:00:00Z"}
+        return {"Rows": [
+            dict(base_row, title="Resolução CMN N° 5.354", TipodoNormativoOWSCHCS="Resolução CMN",
+                 NumeroOWSNMBR="5354.0", AssuntoNormativoOWSMTXT="Altera a Resolução CMN nº 4.995, de 24 de março de 2022."),
+            dict(base_row, title="Comunicado N° 1", TipodoNormativoOWSCHCS="Comunicado", NumeroOWSNMBR="1.0",
+                 AssuntoNormativoOWSMTXT="Divulga pedido de autorização de pagamento"),
+            dict(base_row, title="Resolução BCB N° 9", TipodoNormativoOWSCHCS="Resolução BCB", NumeroOWSNMBR="9.0",
+                 AssuntoNormativoOWSMTXT="Pix revogado", RevogadoOWSBOOL="1")]}
+    linhas_t, prob_t = _nb.busca(fake_fetch, data_planilha)
+    if prob_t or [l["Norma"] for l in linhas_t] != ["Resolução CMN nº 5.354"]:
+        err.append(f"busca sintética: {prob_t} {[l['Norma'] for l in linhas_t]}")
+    elif linhas_t[0]["Produto Matera provável"] != "Crédito" or "4.995" not in linhas_t[0]["Base da classificação"]:
+        err.append(f"norma alterada não classificou: {linhas_t[0]['Produto Matera provável']}")
+    _, prob_fora = _nb.busca(lambda u, p: None, data_planilha)
+    if not prob_fora:
+        err.append("busca fora do ar sem problema declarado")
+    teste("J3 normas: classificação, tipos, revogada, interna do BCB e ementa da norma alterada",
+          not err, str(err[:3]))
+
+    # ================= K. SALESFORCE: CLIENTES E NEGOCIAÇÕES FORA DA PROSPECÇÃO =================
+    print("--- K. Salesforce: clientes e negociações fora da prospecção")
+    import crm_salesforce as _crm
+    import csv as _csv
+    import io as _io
+    import tempfile as _tf
+
+    def dv_k(c14):
+        if len(c14) != 14 or c14 == "0" * 14:
+            return False
+        return dv_cnpj_ok(c14)
+
+    def raiz_k(v):                       # leitor próprio, não usa crm_salesforce
+        if v is None or isinstance(v, bool):
+            return None
+        if isinstance(v, (int, float)):
+            d = str(int(v)).zfill(14) if v == int(v) and v > 0 else ""
+            return d[:8] if dv_k(d) else None
+        s = str(v).strip()
+        d = re.sub(r"\D", "", s)
+        if len(d) == 14:
+            return d[:8] if dv_k(d) else None
+        return d if len(d) == 8 and re.fullmatch(r"[\d.\s]+", s) else None
+
+    def le_k(arq):
+        if arq.suffix.lower() == ".xlsx":
+            wbk = load_workbook(arq, read_only=True, data_only=True)
+            linhas = [list(r) for r in wbk.worksheets[0].iter_rows(values_only=True)]
+        else:
+            b = arq.read_bytes()
+            try:
+                t = b.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                t = b.decode("cp1252")
+            delim = max((";", ",", "\t"), key=t[:4000].count)
+            linhas = list(_csv.reader(_io.StringIO(t), delimiter=delim))
+        for i, l in enumerate(linhas[:30]):
+            js = [j for j, c in enumerate(l) if "cnpj" in str(c or "").lower()]
+            if js:
+                return {r for x in linhas[i + 1:] if js[0] < len(x) and (r := raiz_k(x[js[0]]))}
+        return set()
+
+    pasta_k = PASTA / "crm"
+    situ_k = {}
+    if pasta_k.is_dir():
+        por = {}
+        for pref in ("clientes", "oportunidades"):
+            arqs = [p for p in pasta_k.iterdir() if p.name.lower().startswith(pref)
+                    and p.suffix.lower() in (".csv", ".xlsx")]
+            por[pref] = le_k(max(arqs, key=lambda p: p.stat().st_mtime)) if arqs else set()
+        for c in por["clientes"] | por["oportunidades"]:
+            situ_k[c] = ("Cliente com oportunidade aberta" if c in por["clientes"] and c in por["oportunidades"]
+                         else "Cliente" if c in por["clientes"] else "Oportunidade aberta")
+        lider_k = {str(a["CNPJ raiz"]).zfill(8): str(a.get("CNPJ raiz do líder") or a["CNPJ raiz"]).zfill(8)
+                   for a in aut if a["CNPJ raiz"]}
+        g_cli = {lider_k.get(c, c) for c, s in situ_k.items() if s.startswith("Cliente")}
+        g_neg = {lider_k.get(c, c) for c, s in situ_k.items() if "oportunidade" in s.lower()}
+        for c, ld in lider_k.items():
+            if c not in situ_k and ld in g_cli:
+                situ_k[c] = "Grupo de cliente"
+            elif c not in situ_k and ld in g_neg:
+                situ_k[c] = "Grupo em negociação"
+
+    # K1 — a coluna Salesforce da aba Autorizadas é a releitura da pasta crm (só CNPJ nos erros)
+    diverg = [str(a["CNPJ raiz"]).zfill(8) for a in aut if a["CNPJ raiz"]
+              and (a.get("Salesforce") or "") != situ_k.get(str(a["CNPJ raiz"]).zfill(8), "")]
+    teste(f"K1 coluna Salesforce = releitura da pasta crm ({'pasta presente' if pasta_k.is_dir() else 'sem pasta crm'}; "
+          f"{sum(1 for a in aut if a.get('Salesforce'))} instituições marcadas)",
+          not diverg, f"{len(diverg)} divergência(s), CNPJ raiz: {diverg[:5]}")
+
+    # K2 — cliente/negociação fora da prospecção: Contas, gatilhos citados e PARA AÇÃO; e a
+    #      seção própria só com quem tem situação
+    marcados = {str(a["CNPJ raiz"]).zfill(8): a["Nome"] for a in aut if a["CNPJ raiz"] and a.get("Salesforce")}
+    nomes_marcados = {_ger._curto(str(n)) for n in marcados.values()}
+    err = []
+    for c in contas_i:
+        if str(c["CNPJ raiz"]).zfill(8) in marcados:
+            err.append(f"conta da semana com Salesforce: {str(c['CNPJ raiz']).zfill(8)}")
+    blocos_prosp = [corpo_i.split(s, 1)[1].split("\n\n", 1)[0] for s in ("GATILHOS PARA PROSPECÇÃO", "PARA AÇÃO")
+                    if s in corpo_i]
+    for b in blocos_prosp:
+        for nome in nomes_marcados:
+            if nome and len(nome) > 8 and re.search(r"(?:: |, |• )" + re.escape(nome) + r"(?:,| —| …|\)|$)", b, re.M):
+                err.append("instituição com Salesforce citada na prospecção")
+                break
+    secao = (corpo_i.split("CLIENTES E NEGOCIAÇÕES COM SINAL NOVO", 1)[1].split("\n\n", 1)[0]
+             if "CLIENTES E NEGOCIAÇÕES COM SINAL NOVO" in corpo_i else "")
+    for linha in secao.splitlines()[1:]:
+        m = re.match(r"\s+• (.+?) \((.+?)\) — ", linha)
+        if m and m.group(1) not in nomes_marcados | {_ger._curto(str(g.get("Conta"))) for g in gat_i if g.get("Salesforce")}:
+            err.append("seção de clientes cita quem não tem situação no Salesforce")
+    teste(f"K2 clientes e negociações fora da prospecção ({len(marcados)} marcados)", not err, str(err[:3]))
+
+    # K3 — leitor do Salesforce em cenários fixos (pasta temporária, dados fictícios)
+    err = []
+    from openpyxl import Workbook as _Wb
+    with _tf.TemporaryDirectory() as tmp:
+        base_t = Path(tmp)
+        if _crm.le_crm(base_t, data_planilha)["ativo"]:
+            err.append("sem pasta crm deveria ficar inativo")
+        (base_t / "crm").mkdir()
+        bb, itau, nubank = "00.000.000/0001-91", "60.701.190/0001-04", "18.236.120/0001-58"
+        (base_t / "crm" / "clientes-dez.csv").write_bytes(
+            ("Relatório: Clientes Matera;;\nFiltros: Tipo = Cliente;;\n;;\nNome da conta;CNPJ;Dono\n"
+             f"Banco Um;{bb};x\nBanco Dois;{itau};y\nCPF;123.456.789-09;z\nZero;0;z\nDV ruim;60.701.190/0001-05;z\n"
+             "Raiz texto;12.345.678;z\n").encode("cp1252"))
+        wbx = _Wb()
+        wsx = wbx.active
+        wsx.append(["Oportunidades abertas"])
+        wsx.append([])
+        wsx.append(["Conta", "CNPJ da conta", "Fase"])
+        wsx.append(["Nu", 18236120000158, "Proposta"])        # número do Excel
+        wsx.append(["Itaú", itau, "Negociação"])
+        wbx.save(base_t / "crm" / "oportunidades.xlsx")
+        r = _crm.le_crm(base_t, data_planilha)
+        esperado = {"00000000": "Cliente", "60701190": "Cliente com oportunidade aberta",
+                    "18236120": "Oportunidade aberta", "12345678": "Cliente"}
+        if r["situacao"] != esperado:
+            err.append(f"situações: {r['situacao']}")
+        if r["problemas"]:
+            err.append(f"problemas inesperados: {r['problemas']}")
+        aut_t = [{"CNPJ raiz": "60701190", "CNPJ raiz do líder": ""},
+                 {"CNPJ raiz": "11111111", "CNPJ raiz do líder": "60701190"},
+                 {"CNPJ raiz": "22222222", "CNPJ raiz do líder": "18236120"},
+                 {"CNPJ raiz": "33333333", "CNPJ raiz do líder": ""}]
+        s_t = _crm.situacoes(r["situacao"], aut_t)
+        if (s_t.get("11111111"), s_t.get("22222222"), s_t.get("33333333")) != ("Grupo de cliente", "Grupo em negociação", None):
+            err.append(f"grupos: {s_t}")
+        import os as _os
+        velho = (dt.datetime.now() - dt.timedelta(days=20)).timestamp()
+        _os.utime(base_t / "crm" / "clientes-dez.csv", (velho, velho))
+        if not any("exporte de novo" in p for p in _crm.le_crm(base_t, data_planilha)["problemas"]):
+            err.append("arquivo de 20 dias sem aviso")
+    for v, esp in ((None, None), (0, None), (191, "00000000"), ("00000000", "00000000"), ("123.456.789-09", None),
+                   ("60.701.190/0001-04", "60701190"), ("60701190000104", "60701190"), (True, None)):
+        if _crm.cnpj_raiz(v) != esp:
+            err.append(f"cnpj_raiz({v!r}) = {_crm.cnpj_raiz(v)!r}, esperado {esp!r}")
+    teste("K3 leitor do Salesforce: CSV/xlsx com cabeçalho do relatório, CPF/zero/DV recusados, "
+          "grupos e arquivo velho", not err, str(err[:3]))
 
     # ================= RESUMO =================
     total = len(RESULTADOS)

@@ -30,7 +30,9 @@ TIMEOUT_SMTP = 60
 ROXO, VERDE, PRETO, CINZA, FUNDO = "#461CDC", "#6BFF50", "#000023", "#5f6470", "#f4f5f9"
 _EMAIL = re.compile(r"^[^@\s<>\"',;]+@[^@\s<>\"',;]+\.[A-Za-z]{2,}$")
 SECOES = ("EM NÚMEROS", "CONTAS DA SEMANA", "GATILHOS PARA PROSPECÇÃO",
-          "PRÓXIMOS PRAZOS REGULATÓRIOS", "PARA AÇÃO", "TENDÊNCIA E PAUTA", "CONSOLIDAÇÃO E SAÍDAS")
+          "PRÓXIMOS PRAZOS REGULATÓRIOS", "NORMAS NOVAS DO BCB", "PARA AÇÃO",
+          "CLIENTES E NEGOCIAÇÕES COM SINAL NOVO", "TENDÊNCIA E PAUTA", "CONSOLIDAÇÃO E SAÍDAS")
+LINK_BCB = "https://www.bcb.gov.br/"       # o e-mail só põe link para o site do BCB
 
 
 # ---------------------------------------------------------------------------- conta e lista
@@ -148,7 +150,7 @@ def _qtd(n, singular, plural):
     return f"{n} {singular if n == 1 else plural}"
 
 
-def assunto_semana(data_br, contas, gatilhos):
+def assunto_semana(data_br, contas, gatilhos, normas=()):
     """Assunto com o que MUDOU (antes: '10 contas da semana' toda segunda, igual)."""
     if not any(memoria_email.COL_CONTA in c for c in contas):
         return f"Radar BACEN — {data_br}: {len(contas)} contas da semana" if contas \
@@ -160,9 +162,13 @@ def assunto_semana(data_br, contas, gatilhos):
         partes.append(_qtd(n_novas, "conta com sinal novo", "contas com sinal novo"))
     elif vis:
         partes.append(_qtd(len(vis), "conta da semana", "contas da semana"))
-    n_gat = sum(1 for g in gatilhos if g.get(memoria_email.COL_NOVO) == "sim")
+    # cliente/negociação no Salesforce não é prospecção: não conta como gatilho novo
+    n_gat = sum(1 for g in gatilhos if g.get(memoria_email.COL_NOVO) == "sim" and not g.get("Salesforce"))
     if n_gat:
         partes.append(_qtd(n_gat, "gatilho novo", "gatilhos novos"))
+    n_normas = sum(1 for n in normas if n.get("No e-mail desta semana") == "sim")
+    if n_normas:
+        partes.append(_qtd(n_normas, "norma nova do BCB", "normas novas do BCB"))
     return f"Radar BACEN — {data_br}: " + (", ".join(partes) if partes else "sem sinal novo")
 
 
@@ -205,7 +211,23 @@ def _tabela_contas(contas, data_ref):
             f"está na aba Contas da semana da planilha anexa.</p>")
 
 
-def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False, tem_dashboard=False):
+def _lista_normas(normas):
+    """As normas do e-mail com link para a norma no site do BCB (só link do bcb.gov.br)."""
+    itens = []
+    for n in normas:
+        nome, link = _e(n.get("Norma")), str(n.get("Link") or "")
+        nome_html = (f"<a href='{_e(link)}' style='color:{ROXO}'>{nome}</a>"
+                     if link.startswith(LINK_BCB) else nome)
+        ementa = str(n.get("Ementa") or "")
+        ementa = ementa if len(ementa) <= 240 else ementa[:237].rstrip() + "…"
+        itens.append(f"<li style='margin:4px 0;font-size:13px'>{_e(str(n.get('Publicada em') or '')[:5])} — "
+                     f"{nome_html} <span style='color:{CINZA}'>({_e(n.get('Produto Matera provável'))})</span>"
+                     f": {_e(ementa)}</li>")
+    return "<ul style='margin:4px 0 10px;padding-left:20px'>" + "".join(itens) + "</ul>"
+
+
+def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False, tem_dashboard=False,
+                normas=None):
     """O resumo de 2 minutos (novidades-<data>.txt) em HTML de e-mail. As Contas da semana
     vêm da PLANILHA (mesma fonte do resumo), como tabela; o resto vem do texto."""
     linhas = texto.splitlines()
@@ -241,6 +263,15 @@ def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False, tem_d
                 frase = cab.split(" — ", 1)[-1]
                 partes.append(f"<p style='margin:4px 0;font-size:13px'>"
                               f"{_e(frase[:1].upper() + frase[1:])}.</p>")
+            for l in bloco[1:]:
+                if l.strip().startswith("("):
+                    partes.append(f"<p style='color:{CINZA};font-size:12px;margin:6px 0'>"
+                                  f"{_e(l.strip())}</p>")
+            continue
+        sel_normas = [n for n in (normas or []) if n.get("No e-mail desta semana") == "sim"]
+        if cab.startswith("NORMAS NOVAS DO BCB") and sel_normas:
+            partes.append(f"<h2 style='{h2}'>{_e(cab)}</h2>")
+            partes.append(_lista_normas(sel_normas))
             for l in bloco[1:]:
                 if l.strip().startswith("("):
                     partes.append(f"<p style='color:{CINZA};font-size:12px;margin:6px 0'>"
@@ -374,6 +405,7 @@ def envia_radar(base, conta_ses_txt, *, so_operador=False, motivo="", teste=Fals
                        + (f" Problemas na planilha: {'; '.join(problemas)}" if problemas else ""))
     contas = le_contas(xlsx)
     gatilhos_aba = le_aba(xlsx, "Gatilhos SDR", "Gatilho")
+    normas_aba = le_aba(xlsx, "Normas do BCB", "Norma")
     texto = txt.read_text(encoding="utf-8")
     if teste:
         assunto = f"[Teste] Radar BACEN — {data_br}"
@@ -383,12 +415,12 @@ def envia_radar(base, conta_ses_txt, *, so_operador=False, motivo="", teste=Fals
         aviso = (f"Este e-mail NÃO foi enviado ao time: {motivo}. Confira e, se estiver tudo "
                  f"certo, reenvie com: python codigo\\atualizar_mapeamento_bacen.py --enviar")
     else:
-        assunto = assunto_semana(data_br, contas, gatilhos_aba)
+        assunto = assunto_semana(data_br, contas, gatilhos_aba, normas_aba)
         aviso = ""
     logo = base / "assets" / "logo_white.png"
     dashboard = dashboard_da_execucao(base, data_iso)
     corpo = html_resumo(texto, contas, data_ref=data_br[:5], aviso_topo=aviso,
-                        tem_logo=logo.exists(), tem_dashboard=bool(dashboard))
+                        tem_logo=logo.exists(), tem_dashboard=bool(dashboard), normas=normas_aba)
     conta = le_conta(conta_ses_txt)
     remetente = (conta or {}).get("remetente") or "radar@invalido"
     anexos = [xlsx] + ([(dashboard, f"dashboard-bacen-{data_iso}.html")] if dashboard else [])

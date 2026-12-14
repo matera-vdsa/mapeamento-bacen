@@ -26,6 +26,8 @@ prospecção** (pontuação por produto e "Contas da semana").
 | `regulatorio.py` + `regulatorio.json` | calendário regulatório e o que muda ao subir de segmento — dados curados à mão, com norma e URL oficial |
 | `envio_email.py` | e-mail semanal pelo Amazon SES (conta do clipping), destinatários, aviso ao Operador |
 | `memoria_email.py` | o que o último e-mail ao time já mostrou — base para o e-mail trazer só o que mudou |
+| `normas_bcb.py` | normas novas do BCB (busca de normas do site): aba própria e seção no e-mail |
+| `crm_salesforce.py` | quem já é cliente ou está em negociação, lido de exportações do Salesforce (pasta `crm\`) |
 | `pontuacao.py` | pontuação 0-100 por produto Matera e a lista "Contas da semana" (heurística de marketing — pesos editáveis) |
 | `sistemas_coop.py` | sistema cooperativo de cada cooperativa (Sicoob, Sicredi, Cresol…) e Open Finance "via sistema" |
 | `ifdata_indicadores.py` | IF.data relatórios 10/14/5: clientes de crédito (e YoY), carteira PJ micro e pequena, Basileia |
@@ -70,6 +72,39 @@ As Contas da semana ganharam **Ficha** (quem decide, porte, Pix/OF, crédito, si
 `regulatorio.json` com a base: quantas instituições ele afeta. O arquivo é mantido à mão;
 item sem norma e URL oficial é ignorado, prazo vencido sai sozinho e arquivo revisado há
 mais de 120 dias vira aviso.
+
+### Clientes e negociações (Salesforce)
+
+Cliente da Matera, ou conta com oportunidade aberta, não é prospecção: sai das Contas da
+semana, dos gatilhos citados no e-mail e do PARA AÇÃO, e — quando tem sinal novo — aparece
+numa seção própria do e-mail, **para quem cuida da conta**. Vale também para o conglomerado
+prudencial: controlada ou controladora de cliente vira "Grupo de cliente".
+
+O radar lê exportações do Salesforce na pasta **`crm\`** (na pasta do radar; fora do git — é
+dado de cliente):
+
+1. Relatório de contas que são clientes, com o nome e a coluna de CNPJ → salve como
+   `crm\clientes.xlsx` (ou `.csv`).
+2. Relatório de oportunidades abertas, com o nome e o CNPJ da conta → salve como
+   `crm\oportunidades.xlsx` (ou `.csv`).
+3. Exporte de novo toda semana, antes de segunda 11:00 (vale o arquivo mais recente de cada
+   tipo; o nome só precisa começar com `clientes`/`oportunidades`).
+
+Cada arquivo precisa de uma coluna com "CNPJ" no título; o resto é ignorado (exporte só
+nome e CNPJ). O radar guarda só o CNPJ raiz e a situação — nada disso vai para o histórico,
+a pasta compartilhada ou o anexo. CNPJ com dígito verificador inválido, zero ou formato de
+CPF é recusado. Arquivo com mais de 14 dias vira aviso no e-mail. Sem a pasta, nada muda. A
+situação de cada instituição fica na coluna **Salesforce** das abas Autorizadas e Gatilhos SDR.
+
+### Normas novas do BCB
+
+Toda execução lê a busca de normas do site do BCB e lista, na aba **Normas do BCB** e numa
+seção do e-mail, as Resoluções CMN, BCB e Conjuntas e as Instruções Normativas publicadas
+desde o último e-mail, com link para a norma. O produto Matera provável é palavra-chave na
+ementa (quando a ementa só diz "Altera a Resolução X", vale a ementa da X). Ficam fora do
+e-mail os Comunicados (pedidos de autorização e avisos operacionais, ~80% das publicações),
+as normas internas do BCB e as sem produto Matera na ementa — todas continuam na aba. É
+também o lembrete para revisar o `regulatorio.json`: o calendário não se atualiza sozinho.
 
 ### Envio por e-mail e execução automática (toda segunda às 11:00)
 
@@ -126,24 +161,26 @@ pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" --paths codi
   --hidden-import juros_modalidades --hidden-import openfinance_detalhe --hidden-import contratos ^
   --hidden-import envio_email --hidden-import keyring --hidden-import gatilhos --hidden-import regulatorio ^
   --hidden-import copia_ifdata --hidden-import memoria_email ^
+  --hidden-import normas_bcb --hidden-import crm_salesforce ^
   codigo/atualizar_mapeamento_bacen.py
 ```
 
-Validação dos dados: `python codigo/testes_validacao.py` — 84 testes em 9 camadas
+Validação dos dados: `python codigo/testes_validacao.py` — 90 testes em 11 camadas
 (integridade, consistência entre abas, reverificação contra as APIs do BCB ao vivo, âncoras
 de mercado, caça a erros, cobertura das abas + pisos de preenchimento, e priorização —
 pontuação, contas da semana, série histórica e os indicadores novos reconferidos linha a
 linha no IF.data — gatilhos para o SDR, fichas, aberturas e calendário regulatório, e o
-e-mail: só o que mudou, memória do último envio e anexos). Rode após qualquer mudança no
-gerador; depois de mexer nos testes, rode também `codigo/ferramentas/verifica_mutacoes.py`
-(22 adulterações em 7 rodadas, todas têm de ser pegas).
+e-mail: só o que mudou, memória do último envio e anexos; normas do BCB reconferidas na
+busca de normas ao vivo; e Salesforce, com a pasta `crm\` relida pelo próprio teste). Rode
+após qualquer mudança no gerador; depois de mexer nos testes, rode também
+`codigo/ferramentas/verifica_mutacoes.py` (27 adulterações em 9 rodadas, todas têm de ser pegas).
 
 ### Ferramentas de manutenção (`codigo/ferramentas/`)
 
 | Ferramenta | Para quê |
 |---|---|
 | `ensaio_ifdata.py` | Roda o gerador e os testes numa **cópia** da ferramenta com o IF.data congelado, para validar mudanças quando a API do IF.data está fora (aconteceu de 30/11 a 04/12/2026). A cópia fica em `historico/copia-ifdata/` e **o gerador a renova sozinho quando chega trimestre novo** (`copia_ifdata.py`); `congelar` força a renovação à mão; `copiar <pasta>` cria a cópia isolada; `gerador <pasta>` e `testes <pasta>` rodam nela. No ensaio, o teste D7 não prova nada (compara o cache com ele mesmo). |
-| `verifica_mutacoes.py` | O teste dos testes: adultera planilha, resumo, dashboard e memória do e-mail em 7 rodadas, em cópias temporárias, e exige que cada adulteração derrube o teste que a protege. Rode depois de mexer em `testes_validacao.py` (8 a 14 min; `--congelado` usa o IF.data congelado). |
+| `verifica_mutacoes.py` | O teste dos testes: adultera planilha, resumo, dashboard, memória do e-mail, normas e Salesforce em 9 rodadas, em cópias temporárias, e exige que cada adulteração derrube o teste que a protege. Rode depois de mexer em `testes_validacao.py` (10 a 18 min; `--congelado` usa o IF.data congelado). |
 
 ```
 python codigo/ferramentas/ensaio_ifdata.py congelar
@@ -196,8 +233,8 @@ os pesos de `pontuacao.py`, os tokens de `sistemas_coop.py`, `APIS_CHAVE` e
 
 BcBase v2, IF.data (cadastro + relatórios Resumo, 10, 14 e 5), Processos de Autorização,
 Instituições em Funcionamento, Pix Dados Abertos, CSV de participantes do SPI, taxas de
-juros por modalidade e página de segmentação — via APIs Olinda/site BCB — e o diretório
-oficial do Open Finance Brasil. Detalhe de endpoints e formatos nos comentários dos módulos.
+juros por modalidade, página de segmentação e busca de normas — via APIs Olinda/site BCB — e
+o diretório oficial do Open Finance Brasil. Detalhe de endpoints e formatos nos comentários dos módulos.
 
 ## Notas
 
@@ -209,5 +246,6 @@ oficial do Open Finance Brasil. Detalhe de endpoints e formatos nos comentários
   em datas diferentes, e em 14/12/2026 o Banco C6 já era S2 no IF.data de 09/2026 e ainda S3
   na lista oficial de junho — entrava como conta nº 1 da semana.
 - Pontuação, "Fit Matera" e "Contas da semana" são heurística de marketing, não dado do BCB.
-  Os pesos não são calibrados com a carteira de clientes da Matera (decisão de projeto).
+  Os pesos não são calibrados com a carteira de clientes da Matera: o Salesforce (pasta
+  `crm\`) só tira clientes e negociações da prospecção.
 - Dados declaratórios das instituições ao BCB; citar fonte e data-base em conteúdo público.

@@ -105,7 +105,11 @@ def _com_coluna(linha, depois_de, coluna, valor):
     return out
 
 
-def planeja(contas, eventos_por_cnpj, gatilhos, calendario, base, hoje):
+com_coluna = _com_coluna     # usado pelo gerador para pôr colunas no lugar certo
+
+
+def planeja(contas, eventos_por_cnpj, gatilhos, calendario, base, hoje, normas=None,
+            normas_ok=True):
     """Marca o que vai ao e-mail e calcula a memória que vale SE ele for enviado.
 
     Devolve {"base", "contas", "gatilhos", "calendario", "memoria"}: as três listas voltam
@@ -156,9 +160,29 @@ def planeja(contas, eventos_por_cnpj, gatilhos, calendario, base, hoje):
     nova_p = dict(mem_p)
     nova_p.update({chave_prazo(c): hoje_iso for c in calendario})
 
+    # ---- normas do BCB: novo = fora de todo e-mail dos últimos 180 dias. Sem memória de
+    # normas (1º e-mail com a seção), as publicadas desde o último e-mail; sem e-mail nenhum,
+    # as dos últimos 7 dias
+    tem_mem_n = isinstance((base or {}).get("normas"), dict)
+    mem_n = {k: v for k, v in ((base or {}).get("normas") or {}).items() if str(v) >= corte}
+    normas_out = []
+    for n in normas or []:
+        if base_data is None:
+            novo = (hoje - n["_publicada"]).days <= 7
+        elif tem_mem_n:
+            novo = n["_chave"] not in mem_n
+        else:
+            novo = n["_publicada"] >= base_data
+        normas_out.append(dict(n, **{COL_NOVO: "sim" if novo else ""}))
+    memoria = {"contas": mem_c, "gatilhos": nova_g, "prazos": nova_p}
+    if normas_ok or tem_mem_n:       # busca fora do ar: não cria memória vazia (inundaria depois)
+        memoria["normas"] = dict(mem_n)
+        if normas_ok:
+            memoria["normas"].update({n["_chave"]: hoje_iso for n in normas or []})
+
     return {"base": base_data.isoformat() if base_data else None,
             "contas": contas_out, "gatilhos": gat_out, "calendario": cal_out,
-            "memoria": {"contas": mem_c, "gatilhos": nova_g, "prazos": nova_p}}
+            "normas": normas_out, "memoria": memoria}
 
 
 def prazos_do_email(calendario):

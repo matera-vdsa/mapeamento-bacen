@@ -44,12 +44,14 @@ import requests
 # só embute no .exe o que enxerga como import.
 import contratos
 import copia_ifdata
+import crm_salesforce
 import envio_email
 import gatilhos
 import regulatorio
 import ifdata_indicadores
 import juros_modalidades
 import memoria_email
+import normas_bcb
 import openfinance_detalhe
 import pontuacao
 import sistemas_coop
@@ -2498,7 +2500,8 @@ def _marca_conta(c, hoje, com_plano):
 def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, contas=None,
                    linhas_aut=None, melhor_por_cnpj=None, estado=None, anterior=None,
                    sistema_de=None, pontuacao_suspensa="", gatilhos_sdr=None, calendario=None,
-                   ref_email=False, intermediarias=()):
+                   ref_email=False, intermediarias=(), situacao_crm=None, clientes_sinal=None,
+                   crm_aviso="", normas=None, normas_problema=""):
     """Resumo para colar no Teams, para ser lido em 2 minutos.
 
     Desde 14/12/2026 compara com o ÚLTIMO E-MAIL ao time (ref_email=True; anterior_data e
@@ -2552,6 +2555,8 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
     if pontuacao_suspensa:
         L.append(f"ATENÇÃO: pontuação e Contas da semana suspensas nesta execução "
                  f"({pontuacao_suspensa}) — rode de novo mais tarde.")
+    if crm_aviso:
+        L.append(f"ATENÇÃO — lista do Salesforce: {crm_aviso}.")
     L.append("")
 
     # ---- EM NÚMEROS
@@ -2626,12 +2631,15 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
 
     # ---- GATILHOS: por que ligar agora (fato + fonte + abertura na aba Gatilhos SDR). Com a
     # memória do e-mail, cada tipo mostra o total e o NOME só do que entrou desde o último
-    if gatilhos_sdr:
+    # cliente ou conta em negociação no Salesforce não é prospecção: fica na aba e, com sinal
+    # novo, na seção CLIENTES E NEGOCIAÇÕES
+    gat_email = [g for g in (gatilhos_sdr or []) if not g.get(crm_salesforce.COLUNA)]
+    if gat_email:
         col_g = memoria_email.COL_NOVO
         por_tipo = OrderedDict()
-        for g in gatilhos_sdr:
+        for g in gat_email:
             por_tipo.setdefault(g["Gatilho"], []).append(g)
-        if not (ref_email and any(col_g in g for g in gatilhos_sdr)):
+        if not (ref_email and any(col_g in g for g in gat_email)):
             L.append("GATILHOS PARA PROSPECÇÃO (fato, fonte e abertura sugerida na aba Gatilhos SDR)")
             for tipo_g, itens in por_tipo.items():
                 nomes = ", ".join(_curto(i["Conta"]) for i in itens[:3])
@@ -2684,6 +2692,32 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
                          + " — detalhe na aba Calendário regulatório")
         L.append("")
 
+    # ---- NORMAS NOVAS DO BCB (normas_bcb.py): as citadas estão marcadas na aba Normas do BCB
+    if normas_problema:
+        L.append(f"NORMAS NOVAS DO BCB — a busca de normas do BCB não respondeu nesta execução "
+                 f"({normas_problema}); entram no próximo e-mail")
+        L.append("")
+    elif normas:
+        no_email = [n for n in normas if n.get(normas_bcb.COL_EMAIL) == "sim"]
+        n_novas = sum(1 for n in normas if n.get(memoria_email.COL_NOVO) == "sim")
+        quando = (f"desde o e-mail de {d_ant.strftime('%d/%m')}" if ref_email and d_ant
+                  else "nos últimos 7 dias")
+        if no_email:
+            L.append(f"NORMAS NOVAS DO BCB — publicadas {quando} (confira a norma antes de usar)")
+            for n in no_email:
+                em = n["Ementa"] if len(n["Ementa"]) <= 170 else n["Ementa"][:167].rstrip() + "…"
+                L.append(f"  • {n['Publicada em'][:5]} — {n['_curta']} "
+                         f"({n['Produto Matera provável']}): {em}")
+            if n_novas > len(no_email):
+                L.append(f"  (+{n_novas - len(no_email)} norma(s) nova(s) fora da lista — sem produto "
+                         f"Matera na ementa, internas do BCB ou além de {normas_bcb.MAX_NO_EMAIL}; "
+                         f"todas na aba Normas do BCB)")
+            L.append("")
+        elif n_novas:
+            L.append(f"NORMAS NOVAS DO BCB — {n_novas} publicada(s) {quando}, nenhuma com produto "
+                     f"Matera na ementa (aba Normas do BCB)")
+            L.append("")
+
     # ---- PARA AÇÃO: uma linha por instituição do ICP, agrupada pelo produto mais aderente
     nas_contas = {c.get("CNPJ raiz") for c in contas}
     por_inst = OrderedDict()
@@ -2693,6 +2727,8 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
         if cat not in EVENTOS_PARA_ACAO:
             continue
         cnpj = n.get("CNPJ raiz") or ""
+        if (situacao_crm or {}).get(cnpj):        # cliente/negociação: seção própria
+            continue
         aut_l = por_cnpj_aut.get(cnpj)
         if cat == "Novo pedido em análise":
             seg = (n.get("Detalhe") or "").split(" (PE")[0]
@@ -2750,6 +2786,17 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
             L.append(f"  ({len(fora_do_perfil)} conta(s) com movimento fora do perfil — S1/S2, "
                      f"entidade de sistema cooperativo ou pontuação abaixo de "
                      f"{pontuacao.PONTUACAO_MINIMA} — ficam só na aba Novidades)")
+        L.append("")
+
+    # ---- CLIENTES E NEGOCIAÇÕES (Salesforce): fora das listas de prospecção; com sinal novo,
+    # vale para quem cuida da conta (upsell, renovação, risco)
+    if clientes_sinal:
+        L.append("CLIENTES E NEGOCIAÇÕES COM SINAL NOVO — para quem cuida da conta (fora das "
+                 "listas de prospecção acima)")
+        for c in clientes_sinal[:10]:
+            L.append(f"  • {_curto(c['Conta'])} ({c['Salesforce']}) — {c['Sinais']}")
+        if len(clientes_sinal) > 10:
+            L.append(f"  (+{len(clientes_sinal) - 10} na aba Autorizadas, coluna Salesforce)")
         L.append("")
 
     # ---- TENDÊNCIA E PAUTA: fatos com número, prontos para virar pauta (conferir antes)
@@ -3200,6 +3247,14 @@ DICIONARIO = (
        ("Gatilhos SDR / Calendário regulatório", "Novo desde o último e-mail",
         "'sim' = o gatilho não estava em nenhum e-mail dos últimos 180 dias, ou o prazo entrou no "
         "regulatorio.json depois do último e-mail. O e-mail cita pelo nome só esses"),
+       ("Autorizadas / Gatilhos SDR", "Salesforce",
+        "Situação no Salesforce, da pasta crm\\: Cliente, Oportunidade aberta, Cliente com "
+        "oportunidade aberta, ou Grupo de cliente / Grupo em negociação (mesmo conglomerado "
+        "prudencial). Quem tem situação sai das Contas da semana e da prospecção do e-mail"),
+       ("Normas do BCB", "aba própria",
+        "Resoluções CMN, BCB e Conjuntas e Instruções Normativas BCB dos últimos 35 dias (busca de "
+        "normas do site do BCB). Produto Matera é palavra-chave na ementa — quando a ementa só diz "
+        "'Altera a Resolução X', vale a ementa da X. Comunicados ficam de fora"),
        ("Novidades", "Detectado em",
         "Data da execução que detectou o evento. A aba cobre desde o último e-mail ao time: se "
         "houve execução que não foi enviada (manual, ou semana que ficou só com o Operador), os "
@@ -3303,6 +3358,10 @@ def escreve_excel(caminho, abas, metadados):
         {"Tema": 22, "Obrigação": 70, "Aplica a": 50, "Norma": 30, "Fonte": 60, "Nota": 50,
          "Novo desde o último e-mail": 16},
         vazio=abas.get("calendario_vazio"))
+    aba("Normas do BCB", abas.get("normas") or [],
+        {"Norma": 30, "Novo desde o último e-mail": 16, "No e-mail desta semana": 32,
+         "Ementa": 90, "Produto Matera provável": 28, "Base da classificação": 60, "Link": 45},
+        vazio=abas.get("normas_vazio"))
     aba("Autorizadas", abas["autorizadas"],
         {"Nome": 55, "Site": 35, "E-mail": 32, "Porquê": 70, "Eventos recentes (180 d)": 50,
          "Modalidades de crédito (BCB)": 60, "OF APIs-chave": 60, "Nível dos indicadores": 30})
@@ -3340,6 +3399,8 @@ def escreve_excel(caminho, abas, metadados):
         f"Participantes do Pix: CSV de {m['db_pix']} (diário){_idade(m, 'pix')}",
         f"Chaves Pix por participante: snapshot de {m['db_chaves']}{_idade(m, 'chaves')}",
         f"Migrações de segmento: histórico trimestral desde {PRIMEIRO_TRI_SEGMENTACAO}",
+        *(m.get("crm_linhas") or []),
+        *([m["normas_linha"]] if m.get("normas_linha") else []),
         "",
     ]
     if AVISOS:
@@ -3635,6 +3696,14 @@ def main():
         chaves_ok=bool(SAUDE.get("chaves", True) and chaves),
         teto_crescimento=cfg_num("crescimento_maximo_plausivel_pct", 10, 100000),
         suspensa=suspensa)
+    # quem já é cliente ou está em negociação (exportações do Salesforce na pasta crm\, fora do
+    # git): sai das Contas da semana, dos gatilhos do e-mail e do PARA AÇÃO (crm_salesforce.py)
+    crm = crm_salesforce.le_crm(OUT_DIR, hoje)
+    for p in crm["problemas"]:
+        aviso(f"Salesforce: {p}")
+    situacao_crm = crm_salesforce.situacoes(crm["situacao"], autorizadas) if crm["situacao"] else {}
+    autorizadas = [memoria_email.com_coluna(l, "Pontuação", crm_salesforce.COLUNA,
+                                            situacao_crm.get(l["CNPJ raiz"], "")) for l in autorizadas]
     contas = [] if suspensa else pontuacao.contas_da_semana(autorizadas, scores, eventos_por_cnpj, hoje)
     contas_vazio = (f"Contas da semana suspensas nesta execução: {suspensa}. Rode de novo mais tarde."
                     if suspensa else "")
@@ -3682,9 +3751,14 @@ def main():
                                            _eh_pessoa_fisica, ligados, db_processos, SEGMENTO_SPSAV)
     if fontes_ok.get("entidades") and fontes_ok.get("ativas"):
         gat += gatilhos.consolidacao_cooperativas(estados, hoje, set(estado["autorizadas"]), sistema_de)
+    gat = [memoria_email.com_coluna(g, "Conta", crm_salesforce.COLUNA,
+                                    situacao_crm.get(g.get("CNPJ raiz") or "", "")) for g in gat]
     contas = gatilhos.enriquece_contas(contas, por_cnpj_aut, eventos_por_cnpj, db_ifdata,
                                        cfg_num("crescimento_maximo_plausivel_pct", 10, 100000))
     calend = regulatorio.calendario(autorizadas, hoje, regs) if regs else []
+    normas, normas_problema = normas_bcb.busca(fetch_json, hoje)       # normas novas do BCB
+    if normas_problema:
+        aviso(f"Normas do BCB: {normas_problema}")
 
     # o e-mail de segunda mostra o que mudou desde o ÚLTIMO E-MAIL ao time (memoria_email):
     # a aba Novidades e o resumo somam as execuções que o time não recebeu, e contas,
@@ -3692,8 +3766,13 @@ def main():
     base_email = memoria_email.le_ultimo_envio(OUT_DIR, hoje)
     inter = memoria_email.execucoes_intermediarias(replay, base_email, hoje)
     novidades = junta_novidades(novidades, inter, hoje, (base_email or {}).get("data", ""))
-    plano = memoria_email.planeja(contas, eventos_por_cnpj, gat, calend, base_email, hoje)
+    plano = memoria_email.planeja(contas, eventos_por_cnpj, gat, calend, base_email, hoje,
+                                  normas=normas, normas_ok=not normas_problema)
     contas, gat, calend = plano["contas"], plano["gatilhos"], plano["calendario"]
+    normas = normas_bcb.marca_email(plano["normas"], memoria_email.COL_NOVO)
+    clientes_sinal = crm_salesforce.sinais_em_clientes(
+        autorizadas, situacao_crm, eventos_por_cnpj, gat, (base_email or {}).get("data"), hoje,
+        memoria_email.COL_NOVO)
     data_ref, estado_ref = (anterior or {}).get("data", ""), anterior
     if base_email:
         data_ref = base_email["data"]
@@ -3706,12 +3785,20 @@ def main():
                    linhas_aut=autorizadas, melhor_por_cnpj=melhor, estado=estado,
                    anterior=estado_ref, sistema_de=sistema_de, pontuacao_suspensa=suspensa,
                    gatilhos_sdr=gat, calendario=calend, ref_email=bool(base_email),
-                   intermediarias=[d for d, _ in inter])
+                   intermediarias=[d for d, _ in inter], situacao_crm=situacao_crm,
+                   clientes_sinal=clientes_sinal,
+                   crm_aviso="; ".join(crm["problemas"]) if crm["ativo"] else "",
+                   normas=normas, normas_problema=normas_problema)
     memoria_email.grava_plano(resumo, plano, hoje, [d for d, _ in inter])
 
     meta = {
         "gerado_em": dt.datetime.now().strftime("%d/%m/%Y %H:%M"),
         "data_iso": hoje.isoformat(),      # o e-mail só anexa o dashboard da MESMA execução
+        "crm_linhas": crm_salesforce.resumo_leiame(crm),
+        "normas_linha": (f"Normas do BCB: busca de normas indisponível ({normas_problema})"
+                         if normas_problema else
+                         f"Normas do BCB: {len(normas)} normas dos últimos {normas_bcb.DIAS_JANELA} dias "
+                         f"(Resoluções CMN/BCB/Conjuntas e Instruções Normativas; busca de normas do site)"),
         "ref_novidades": (f"desde o e-mail de {dt.date.fromisoformat(data_ref).strftime('%d/%m/%Y')}"
                           if base_email else "desde a última execução"),
         "db_entidades": hoje.strftime("%d/%m/%Y"),
@@ -3728,7 +3815,9 @@ def main():
     escreve_excel(saida, {
         "visao": visao, "autorizadas": autorizadas, "novidades": novidades,
         "contas": contas, "serie": serie, "contas_vazio": contas_vazio,
-        "gatilhos": gat, "calendario": calend,
+        "gatilhos": gat, "calendario": calend, "normas": normas_bcb.para_aba(normas),
+        "normas_vazio": ("Busca de normas do BCB indisponível nesta execução: " + normas_problema
+                         if normas_problema else "Nenhuma norma do BCB nos últimos 35 dias."),
         "calendario_vazio": ("regulatorio.json não encontrado na pasta codigo\\ — o calendário "
                              "regulatório fica de fora." if regs is None else
                              "Nenhum prazo regulatório futuro no regulatorio.json."),

@@ -4,13 +4,13 @@
 Por que existe: na revisão de 30/11/2026, os testes do resumo (F2) e das Contas da semana
 (G3) passavam com o resumo e a lista ADULTERADOS de propósito. Teste que não falha quando o
 dado está errado dá falsa confiança. Este utilitário copia a ferramenta para uma pasta
-temporária, adultera a planilha/resumo mais recentes (7 rodadas) e roda a bateria inteira em
+temporária, adultera a planilha/resumo mais recentes (9 rodadas) e roda a bateria inteira em
 cada cópia. Cada adulteração tem de derrubar o teste que diz protegê-la.
 
 Uso, a partir da pasta da ferramenta, depois de rodar o radar:
   python codigo/ferramentas/verifica_mutacoes.py               (fontes ao vivo)
   python codigo/ferramentas/verifica_mutacoes.py --congelado   (IF.data congelado; ver ensaio_ifdata.py)
-Rode depois de mexer nos testes (testes_validacao.py). Leva de 8 a 14 minutos.
+Rode depois de mexer nos testes (testes_validacao.py). Leva de 10 a 18 minutos.
 Saída 0 = todas as adulterações foram pegas.
 """
 import re
@@ -163,6 +163,31 @@ def _adultera(rodada, xlsx, txt):
         alvos = [("I3", "marca de gatilho novo trocada na aba"),
                  ("I5", "linha de Novidades de execução que não existe"),
                  ("I4", "marca 'novo no calendário' trocada na aba")]
+    elif rodada == 8:                          # normas novas do BCB
+        ns = wb["Normas do BCB"]
+        ncol = {c.value: i for i, c in enumerate(ns[1])}
+        linhas_n = list(ns.iter_rows(min_row=2))
+        if not linhas_n:
+            raise RuntimeError("aba Normas do BCB vazia — nada a adulterar")
+        linhas_n[0][ncol["Publicada em"]].value = "01/01/2020"          # data trocada
+        sem_produto = [r for r in linhas_n[1:] if str(r[ncol["Produto Matera provável"]].value).startswith("—")]
+        if sem_produto:                        # norma interna/sem produto empurrada para o e-mail
+            sem_produto[0][ncol["No e-mail desta semana"]].value = "sim"
+        else:
+            raise RuntimeError("nenhuma norma sem produto Matera para adulterar")
+        alvos = [("J1", "data de norma trocada na aba"),
+                 ("J2", "norma sem produto Matera marcada para o e-mail")]
+    elif rodada == 9:                          # Salesforce
+        ccab = [c.value for c in wb["Contas da semana"][1]]
+        alvo_cnpj = [r[ccab.index("CNPJ raiz")].value for r in wb["Contas da semana"].iter_rows(min_row=2)][0]
+        for row in linhas:                     # conta da semana marcada como cliente
+            if v(row, "CNPJ raiz") == alvo_cnpj:
+                row[col["Salesforce"]].value = "Cliente"
+                break
+        else:
+            raise RuntimeError("conta da semana não achada na aba Autorizadas")
+        alvos = [("K1", "conta marcada como cliente sem estar no Salesforce"),
+                 ("K2", "cliente na lista de Contas da semana"), ("G3", "conta da semana com Salesforce")]
     else:
         def extra(s):
             i = s.index("PARA AÇÃO") if "PARA AÇÃO" in s else s.index("Na planilha")
@@ -188,7 +213,7 @@ def main():
     escapou = []
     try:
         resultados = []
-        for par in ((1, 2), (3, 4), (5, 6), (7,)):   # 2 de cada vez: não sobrecarregar as APIs do BCB
+        for par in ((1, 2), (3, 4), (5, 6), (7, 8), (9,)):   # 2 de cada vez: não sobrecarregar as APIs do BCB
             procs = []
             for rodada in par:
                 dst, xlsx, txt = _prepara(raiz, f"r{rodada}")

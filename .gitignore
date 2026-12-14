@@ -23,3 +23,6 @@ __pycache__/
 
 # contatos do envio por e-mail (Nome | E-mail | Campo)
 destinatarios.xlsx
+
+# exportações do Salesforce (clientes e oportunidades) — dado de cliente, nunca no git
+crm/
