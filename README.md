@@ -27,7 +27,8 @@ prospecção** (pontuação por produto e "Contas da semana").
 | `envio_email.py` | e-mail semanal pelo Amazon SES (conta do clipping), destinatários, aviso ao Operador |
 | `memoria_email.py` | o que o último e-mail ao time já mostrou — base para o e-mail trazer só o que mudou |
 | `normas_bcb.py` | normas novas do BCB (busca de normas do site): aba própria e seção no e-mail |
-| `crm_salesforce.py` | quem já é cliente ou está em negociação, lido de exportações do Salesforce (pasta `crm\`) |
+| `crm_salesforce.py` | quem já é cliente ou está em negociação, lido de exportações do Salesforce (pasta `crm\`); alertas em clientes e faxina do CRM |
+| `funil_radar.py` | o radar no funil: as contas que o e-mail mostrou viraram oportunidade no Salesforce? |
 | `pontuacao.py` | pontuação 0-100 por produto Matera e a lista "Contas da semana" (heurística de marketing — pesos editáveis) |
 | `sistemas_coop.py` | sistema cooperativo de cada cooperativa (Sicoob, Sicredi, Cresol…) e Open Finance "via sistema" |
 | `ifdata_indicadores.py` | IF.data relatórios 10/14/5: clientes de crédito (e YoY), carteira PJ micro e pequena, Basileia |
@@ -90,11 +91,26 @@ dado de cliente):
 3. Exporte de novo toda semana, antes de segunda 11:00 (vale o arquivo mais recente de cada
    tipo; o nome só precisa começar com `clientes`/`oportunidades`).
 
-Cada arquivo precisa de uma coluna com "CNPJ" no título; o resto é ignorado (exporte só
-nome e CNPJ). O radar guarda só o CNPJ raiz e a situação — nada disso vai para o histórico,
-a pasta compartilhada ou o anexo. CNPJ com dígito verificador inválido, zero ou formato de
-CPF é recusado. Arquivo com mais de 14 dias vira aviso no e-mail. Sem a pasta, nada muda. A
-situação de cada instituição fica na coluna **Salesforce** das abas Autorizadas e Gatilhos SDR.
+Cada arquivo precisa de uma coluna com "CNPJ" no título. O radar também usa, se existirem,
+"Nome da conta", "Proprietário" (o dono vai junto dos alertas), "Data de criação" (o funil) e
+"Cliente Matera" (linha com falso não conta como cliente). CNPJ com dígito verificador
+inválido, zero ou formato de CPF é recusado. Arquivo com mais de 14 dias vira aviso no
+e-mail. Sem a pasta, nada muda. A situação de cada instituição fica na coluna **Salesforce**
+das abas Autorizadas e Gatilhos SDR. Os arquivos do Salesforce nunca vão para o anexo, a
+pasta compartilhada ou o histórico; do Salesforce, o histórico guarda só a data em que uma
+conta **que o radar mostrou** virou oportunidade (o funil, abaixo).
+
+- **Alertas em clientes**: liquidação, mudança de situação no BCB, saída do cadastro, troca de
+  razão social, de licença ou de grupo, saída do Pix ou do Open Finance de quem é cliente ou
+  está em negociação — com o dono da conta — abrem a seção de clientes do e-mail (⚠).
+- **Faxina do Salesforce** (`crm\faxina-salesforce.xlsx`, só para o Operador): CNPJ inválido
+  (com a linha do arquivo), cliente fora do cadastro do BCB (com o motivo provável), cliente
+  com situação especial e oportunidade em instituição que saiu do mercado.
+- **O radar no funil** (aba própria e seção do e-mail): cada conta que o e-mail mostrou (Contas
+  da semana e gatilhos citados pelo nome) cruzada com a data de criação das oportunidades:
+  virou oportunidade depois de aparecer (até 180 dias), já estava em negociação, é cliente ou
+  sem oportunidade. É correlação com data, não prova de causa. Histórico em
+  `historico\radar-no-funil.json`, somado a cada e-mail enviado à lista.
 
 ### Normas novas do BCB
 
@@ -103,8 +119,12 @@ seção do e-mail, as Resoluções CMN, BCB e Conjuntas e as Instruções Normat
 desde o último e-mail, com link para a norma. O produto Matera provável é palavra-chave na
 ementa (quando a ementa só diz "Altera a Resolução X", vale a ementa da X). Ficam fora do
 e-mail os Comunicados (pedidos de autorização e avisos operacionais, ~80% das publicações),
-as normas internas do BCB e as sem produto Matera na ementa — todas continuam na aba. É
-também o lembrete para revisar o `regulatorio.json`: o calendário não se atualiza sozinho.
+as normas internas do BCB e as sem produto Matera na ementa — todas continuam na aba.
+
+**Prazos sugeridos** (aba própria): o radar lê o texto completo das normas com produto Matera
+(a mesma chamada da página do BCB) e lista as datas futuras citadas — vigência, data-base,
+prazo, "a partir de" — com o trecho e se a norma já está no `regulatorio.json`. É rascunho:
+o calendário continua curado à mão; confira na norma antes de levar a data para lá.
 
 ### Envio por e-mail e execução automática (toda segunda às 11:00)
 
@@ -161,26 +181,27 @@ pyinstaller --onefile --console --name "Atualizar mapeamento BACEN" --paths codi
   --hidden-import juros_modalidades --hidden-import openfinance_detalhe --hidden-import contratos ^
   --hidden-import envio_email --hidden-import keyring --hidden-import gatilhos --hidden-import regulatorio ^
   --hidden-import copia_ifdata --hidden-import memoria_email ^
-  --hidden-import normas_bcb --hidden-import crm_salesforce ^
+  --hidden-import normas_bcb --hidden-import crm_salesforce --hidden-import funil_radar ^
   codigo/atualizar_mapeamento_bacen.py
 ```
 
-Validação dos dados: `python codigo/testes_validacao.py` — 90 testes em 11 camadas
+Validação dos dados: `python codigo/testes_validacao.py` — 96 testes em 12 camadas
 (integridade, consistência entre abas, reverificação contra as APIs do BCB ao vivo, âncoras
 de mercado, caça a erros, cobertura das abas + pisos de preenchimento, e priorização —
 pontuação, contas da semana, série histórica e os indicadores novos reconferidos linha a
 linha no IF.data — gatilhos para o SDR, fichas, aberturas e calendário regulatório, e o
 e-mail: só o que mudou, memória do último envio e anexos; normas do BCB reconferidas na
-busca de normas ao vivo; e Salesforce, com a pasta `crm\` relida pelo próprio teste). Rode
-após qualquer mudança no gerador; depois de mexer nos testes, rode também
-`codigo/ferramentas/verifica_mutacoes.py` (27 adulterações em 9 rodadas, todas têm de ser pegas).
+busca de normas ao vivo, inclusive os prazos sugeridos no texto oficial; Salesforce, com a
+pasta `crm\` relida pelo próprio teste, alertas e faxina; e o funil). Rode após qualquer
+mudança no gerador; depois de mexer nos testes, rode também
+`codigo/ferramentas/verifica_mutacoes.py` (31 adulterações em 10 rodadas, todas têm de ser pegas).
 
 ### Ferramentas de manutenção (`codigo/ferramentas/`)
 
 | Ferramenta | Para quê |
 |---|---|
 | `ensaio_ifdata.py` | Roda o gerador e os testes numa **cópia** da ferramenta com o IF.data congelado, para validar mudanças quando a API do IF.data está fora (aconteceu de 30/11 a 04/12/2026). A cópia fica em `historico/copia-ifdata/` e **o gerador a renova sozinho quando chega trimestre novo** (`copia_ifdata.py`); `congelar` força a renovação à mão; `copiar <pasta>` cria a cópia isolada; `gerador <pasta>` e `testes <pasta>` rodam nela. No ensaio, o teste D7 não prova nada (compara o cache com ele mesmo). |
-| `verifica_mutacoes.py` | O teste dos testes: adultera planilha, resumo, dashboard, memória do e-mail, normas e Salesforce em 9 rodadas, em cópias temporárias, e exige que cada adulteração derrube o teste que a protege. Rode depois de mexer em `testes_validacao.py` (10 a 18 min; `--congelado` usa o IF.data congelado). |
+| `verifica_mutacoes.py` | O teste dos testes: adultera planilha, resumo, dashboard, memória do e-mail, normas, Salesforce, funil e faxina em 10 rodadas, em cópias temporárias, e exige que cada adulteração derrube o teste que a protege. Rode depois de mexer em `testes_validacao.py` (10 a 20 min; copia também a pasta `crm\` para as cópias temporárias, apagadas no fim; `--congelado` usa o IF.data congelado). |
 
 ```
 python codigo/ferramentas/ensaio_ifdata.py congelar

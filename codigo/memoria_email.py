@@ -207,10 +207,12 @@ def execucoes_intermediarias(replay, base, hoje):
     return [(d, linhas) for d, linhas in replay if b < d < h]
 
 
-def grava_plano(caminho_txt, plano, hoje, intermediarias=()):
-    """relatorios/novidades-<data>.json, ao lado do resumo: a memória para o envio."""
+def grava_plano(caminho_txt, plano, hoje, intermediarias=(), mostradas=()):
+    """relatorios/novidades-<data>.json, ao lado do resumo: a memória para o envio e as contas
+    que o e-mail mostra (o envio para a lista as soma ao histórico do funil)."""
     dados = {"data": hoje.isoformat(), "base": plano.get("base"),
-             "intermediarias": list(intermediarias), "memoria": plano["memoria"]}
+             "intermediarias": list(intermediarias), "memoria": plano["memoria"],
+             "mostradas": list(mostradas)}
     destino = Path(caminho_txt).with_suffix(".json")
     destino.write_text(json.dumps(dados, ensure_ascii=False, indent=1), encoding="utf-8")
     return destino

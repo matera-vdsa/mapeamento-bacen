@@ -4,13 +4,13 @@
 Por que existe: na revisão de 30/11/2026, os testes do resumo (F2) e das Contas da semana
 (G3) passavam com o resumo e a lista ADULTERADOS de propósito. Teste que não falha quando o
 dado está errado dá falsa confiança. Este utilitário copia a ferramenta para uma pasta
-temporária, adultera a planilha/resumo mais recentes (9 rodadas) e roda a bateria inteira em
+temporária, adultera a planilha/resumo mais recentes (10 rodadas) e roda a bateria inteira em
 cada cópia. Cada adulteração tem de derrubar o teste que diz protegê-la.
 
 Uso, a partir da pasta da ferramenta, depois de rodar o radar:
   python codigo/ferramentas/verifica_mutacoes.py               (fontes ao vivo)
   python codigo/ferramentas/verifica_mutacoes.py --congelado   (IF.data congelado; ver ensaio_ifdata.py)
-Rode depois de mexer nos testes (testes_validacao.py). Leva de 10 a 18 minutos.
+Rode depois de mexer nos testes (testes_validacao.py). Leva de 10 a 20 minutos.
 Saída 0 = todas as adulterações foram pegas.
 """
 import re
@@ -42,6 +42,8 @@ def _prepara(raiz, nome):
     for x in xlsx[-2:]:
         shutil.copy2(x, dst / "relatorios" / x.name)
     shutil.copy2(txt[-1], dst / "relatorios" / txt[-1].name)
+    if (BASE / "crm").is_dir():               # Salesforce (K, L): a cópia é apagada no fim
+        shutil.copytree(BASE / "crm", dst / "crm")
     if txt[-1].with_suffix(".json").exists():              # memória do e-mail (I1)
         shutil.copy2(txt[-1].with_suffix(".json"), dst / "relatorios" / txt[-1].with_suffix(".json").name)
     return dst, dst / "relatorios" / xlsx[-1].name, dst / "relatorios" / txt[-1].name
@@ -188,6 +190,38 @@ def _adultera(rodada, xlsx, txt):
             raise RuntimeError("conta da semana não achada na aba Autorizadas")
         alvos = [("K1", "conta marcada como cliente sem estar no Salesforce"),
                  ("K2", "cliente na lista de Contas da semana"), ("G3", "conta da semana com Salesforce")]
+    elif rodada == 10:                         # funil, alertas, prazos sugeridos e faxina
+        alvos = []
+        if "Radar no funil" in wb.sheetnames:
+            fs = wb["Radar no funil"]
+            fcol = {c.value: i for i, c in enumerate(fs[1])}
+            linha_f = next(iter(fs.iter_rows(min_row=2)), None)
+            if linha_f is not None:
+                atual = linha_f[fcol["Resultado"]].value
+                linha_f[fcol["Resultado"]].value = "Sem oportunidade" if atual != "Sem oportunidade" else "Virou oportunidade"
+                alvos.append(("L1", "resultado do funil trocado na aba"))
+        ps = wb["Prazos sugeridos"]
+        pcol = {c.value: i for i, c in enumerate(ps[1])}
+        linha_p = next(iter(ps.iter_rows(min_row=2)), None)
+        if linha_p is not None:
+            linha_p[pcol["Trecho"]].value = "Esta norma entra em vigor em 1º de janeiro de 2099, texto inventado."
+            alvos.append(("J5", "trecho de prazo sugerido que não está na norma"))
+        def alerta_falso(s):
+            linha = "  • ⚠ Banco Inventado (Cliente) — saiu do Pix"
+            if "CLIENTES E NEGOCIAÇÕES" in s:
+                fim_cab = s.index("\n", s.index("CLIENTES E NEGOCIAÇÕES"))
+                return s[:fim_cab + 1] + linha + "\n" + s[fim_cab + 1:]
+            return s.replace("Na planilha:", "CLIENTES E NEGOCIAÇÕES — alertas\n" + linha + "\n\nNa planilha:", 1)
+        _muda_txt(txt, alerta_falso)
+        alvos.append(("K4", "alerta inventado na seção de clientes"))
+        fax = xlsx.parent.parent / "crm" / "faxina-salesforce.xlsx"
+        if fax.exists():
+            wbf = load_workbook(fax)
+            for r in wbf["Resumo"].iter_rows(min_row=2):
+                if r[0].value == "CNPJ inválido":
+                    r[1].value = (r[1].value or 0) + 5
+            wbf.save(fax)
+            alvos.append(("K5", "contagem da faxina alterada"))
     else:
         def extra(s):
             i = s.index("PARA AÇÃO") if "PARA AÇÃO" in s else s.index("Na planilha")
@@ -213,7 +247,7 @@ def main():
     escapou = []
     try:
         resultados = []
-        for par in ((1, 2), (3, 4), (5, 6), (7, 8), (9,)):   # 2 de cada vez: não sobrecarregar as APIs do BCB
+        for par in ((1, 2), (3, 4), (5, 6), (7, 8), (9, 10)):   # 2 de cada vez: não sobrecarregar as APIs do BCB
             procs = []
             for rodada in par:
                 dst, xlsx, txt = _prepara(raiz, f"r{rodada}")

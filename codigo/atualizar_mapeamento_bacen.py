@@ -46,6 +46,7 @@ import contratos
 import copia_ifdata
 import crm_salesforce
 import envio_email
+import funil_radar
 import gatilhos
 import regulatorio
 import ifdata_indicadores
@@ -2501,7 +2502,8 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
                    linhas_aut=None, melhor_por_cnpj=None, estado=None, anterior=None,
                    sistema_de=None, pontuacao_suspensa="", gatilhos_sdr=None, calendario=None,
                    ref_email=False, intermediarias=(), situacao_crm=None, clientes_sinal=None,
-                   crm_aviso="", normas=None, normas_problema=""):
+                   crm_aviso="", normas=None, normas_problema="", alertas_crm=None,
+                   funil_resumo=None, n_sugeridos=0):
     """Resumo para colar no Teams, para ser lido em 2 minutos.
 
     Desde 14/12/2026 compara com o ÚLTIMO E-MAIL ao time (ref_email=True; anterior_data e
@@ -2712,6 +2714,9 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
                 L.append(f"  (+{n_novas - len(no_email)} norma(s) nova(s) fora da lista — sem produto "
                          f"Matera na ementa, internas do BCB ou além de {normas_bcb.MAX_NO_EMAIL}; "
                          f"todas na aba Normas do BCB)")
+            if n_sugeridos:
+                L.append(f"  ({n_sugeridos} data(s) futura(s) no texto dessas normas ainda fora do "
+                         f"calendário regulatório — rascunho na aba Prazos sugeridos)")
             L.append("")
         elif n_novas:
             L.append(f"NORMAS NOVAS DO BCB — {n_novas} publicada(s) {quando}, nenhuma com produto "
@@ -2790,13 +2795,34 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
 
     # ---- CLIENTES E NEGOCIAÇÕES (Salesforce): fora das listas de prospecção; com sinal novo,
     # vale para quem cuida da conta (upsell, renovação, risco)
-    if clientes_sinal:
-        L.append("CLIENTES E NEGOCIAÇÕES COM SINAL NOVO — para quem cuida da conta (fora das "
-                 "listas de prospecção acima)")
-        for c in clientes_sinal[:10]:
-            L.append(f"  • {_curto(c['Conta'])} ({c['Salesforce']}) — {c['Sinais']}")
-        if len(clientes_sinal) > 10:
-            L.append(f"  (+{len(clientes_sinal) - 10} na aba Autorizadas, coluna Salesforce)")
+    if clientes_sinal or alertas_crm:
+        L.append("CLIENTES E NEGOCIAÇÕES — alertas e sinais novos, para quem cuida da conta (fora "
+                 "das listas de prospecção acima)")
+
+        def quem(c):
+            return f"{c['Salesforce']}" + (f" · {c['Dono']}" if c.get("Dono") else "")
+        for a in (alertas_crm or [])[:10]:
+            L.append(f"  • ⚠ {_curto(a['Conta'])} ({quem(a)}) — {'; '.join(a['Alertas'])}")
+        for c in (clientes_sinal or [])[:10]:
+            L.append(f"  • {_curto(c['Conta'])} ({quem(c)}) — {c['Sinais']}")
+        resto = max(0, len(alertas_crm or []) - 10) + max(0, len(clientes_sinal or []) - 10)
+        if resto:
+            L.append(f"  (+{resto} na aba Autorizadas, coluna Salesforce)")
+        L.append("")
+
+    # ---- O RADAR NO FUNIL (funil_radar.py): contas mostradas x oportunidades no Salesforce
+    if funil_resumo and funil_resumo["mostradas"]:
+        f = funil_resumo
+        desde = f"{f['desde'][8:10]}/{f['desde'][5:7]}/{f['desde'][:4]}"
+        med = (f" (mediana de {f['mediana_dias']:.0f} dias até a oportunidade)"
+               if f["mediana_dias"] is not None else "")
+        L.append(f"O RADAR NO FUNIL — contas que o e-mail mostrou desde {desde} e o Salesforce hoje")
+        L.append(f"  {f['mostradas']} contas mostradas · {f['viraram']} viraram oportunidade depois de "
+                 f"aparecer{med} · {f['ja_negociacao']} já estavam em negociação · {f['clientes']} são clientes")
+        for n in f["novas"][:5]:
+            L.append(f"  • Nova: {_curto(n['Conta'])} — no e-mail de {n['Primeiro e-mail'][:5]}, "
+                     f"oportunidade criada em {n['Oportunidade criada em'][:5]}")
+        L.append("  (correlação com data, não prova de causa — detalhe na aba Radar no funil)")
         L.append("")
 
     # ---- TENDÊNCIA E PAUTA: fatos com número, prontos para virar pauta (conferir antes)
@@ -3255,6 +3281,13 @@ DICIONARIO = (
         "Resoluções CMN, BCB e Conjuntas e Instruções Normativas BCB dos últimos 35 dias (busca de "
         "normas do site do BCB). Produto Matera é palavra-chave na ementa — quando a ementa só diz "
         "'Altera a Resolução X', vale a ementa da X. Comunicados ficam de fora"),
+       ("Radar no funil", "aba própria",
+        "Cada conta que o e-mail mostrou (Contas da semana e gatilhos citados pelo nome) e o que o "
+        "Salesforce diz hoje: virou oportunidade (criada até 180 dias depois do 1º e-mail), já estava "
+        "em negociação, é cliente ou sem oportunidade. Correlação com data, não prova de causa"),
+       ("Prazos sugeridos", "aba própria",
+        "Datas futuras citadas no texto das normas dos últimos 35 dias (vigência, data-base, prazo), "
+        "com o trecho. É rascunho: confira na norma antes de levar ao regulatorio.json"),
        ("Novidades", "Detectado em",
         "Data da execução que detectou o evento. A aba cobre desde o último e-mail ao time: se "
         "houve execução que não foi enviada (manual, ou semana que ficou só com o Operador), os "
@@ -3358,10 +3391,16 @@ def escreve_excel(caminho, abas, metadados):
         {"Tema": 22, "Obrigação": 70, "Aplica a": 50, "Norma": 30, "Fonte": 60, "Nota": 50,
          "Novo desde o último e-mail": 16},
         vazio=abas.get("calendario_vazio"))
+    aba("Prazos sugeridos", abas.get("sugeridos") or [],
+        {"Norma": 30, "Data": 26, "Tipo de menção": 20, "Trecho": 110, "Link": 45},
+        vazio="Nenhuma data futura nas normas dos últimos 35 dias com produto Matera.")
     aba("Normas do BCB", abas.get("normas") or [],
         {"Norma": 30, "Novo desde o último e-mail": 16, "No e-mail desta semana": 32,
          "Ementa": 90, "Produto Matera provável": 28, "Base da classificação": 60, "Link": 45},
         vazio=abas.get("normas_vazio"))
+    if abas.get("funil"):
+        aba("Radar no funil", abas["funil"],
+            {"Conta": 45, "Como apareceu": 40, "Salesforce hoje": 26, "Resultado": 24})
     aba("Autorizadas", abas["autorizadas"],
         {"Nome": 55, "Site": 35, "E-mail": 32, "Porquê": 70, "Eventos recentes (180 d)": 50,
          "Modalidades de crédito (BCB)": 60, "OF APIs-chave": 60, "Nível dos indicadores": 30})
@@ -3773,6 +3812,29 @@ def main():
     clientes_sinal = crm_salesforce.sinais_em_clientes(
         autorizadas, situacao_crm, eventos_por_cnpj, gat, (base_email or {}).get("data"), hoje,
         memoria_email.COL_NOVO)
+    dono_de = crm_salesforce.donos(crm)
+    for c in clientes_sinal:
+        c["Dono"] = dono_de.get(c["CNPJ raiz"], "")
+    # risco em cliente/negociação (liquidação, cancelamento, troca de grupo...) para quem cuida
+    alertas_crm = (crm_salesforce.alertas_em_clientes(novidades, gat, situacao_crm, dono_de,
+                                                      memoria_email.COL_NOVO) if situacao_crm else [])
+    faxina_crm = {}
+    if crm["ativo"] and crm["situacao"]:        # crm\faxina-salesforce.xlsx, só para o Operador
+        em_processo = {re.sub(r"\D", "", str(p.get("CNPJInteressado") or ""))[:8] for p in (processos or [])}
+        try:
+            faxina_crm = crm_salesforce.faxina(crm, autorizadas, estados, em_processo, OUT_DIR)
+        except OSError as e:
+            aviso(f"Salesforce: faxina não gravada em crm\\ ({e.__class__.__name__}) — o arquivo está aberto?")
+    # o radar no funil: o que o e-mail mostra e se virou oportunidade no Salesforce
+    nomeados = funil_radar.gatilhos_nomeados(gat, bool(base_email), memoria_email.COL_NOVO)
+    mostradas_email = funil_radar.mostradas(contas, nomeados, memoria_email.COL_CONTA, memoria_email.no_email)
+    funil_linhas, funil_resumo = funil_radar.avalia(OUT_DIR, crm, situacao_crm, hoje,
+                                                    crm_salesforce.CLIENTE, crm_salesforce.OPORTUNIDADE)
+    # prazos citados no texto das normas, para confirmar antes de entrar no calendário
+    sugeridos, probs_sug = ((normas_bcb.prazos_sugeridos(fetch_json, normas, hoje, OUT_DIR, regs))
+                            if normas and not normas_problema else ([], []))
+    for p in probs_sug:
+        aviso(f"Normas do BCB: {p}")
     data_ref, estado_ref = (anterior or {}).get("data", ""), anterior
     if base_email:
         data_ref = base_email["data"]
@@ -3788,13 +3850,21 @@ def main():
                    intermediarias=[d for d, _ in inter], situacao_crm=situacao_crm,
                    clientes_sinal=clientes_sinal,
                    crm_aviso="; ".join(crm["problemas"]) if crm["ativo"] else "",
-                   normas=normas, normas_problema=normas_problema)
-    memoria_email.grava_plano(resumo, plano, hoje, [d for d, _ in inter])
+                   normas=normas, normas_problema=normas_problema, alertas_crm=alertas_crm,
+                   funil_resumo=funil_resumo,
+                   n_sugeridos=sum(1 for s in sugeridos if s["_nova"] and s["Já no calendário"] == "não"))
+    memoria_email.grava_plano(resumo, plano, hoje, [d for d, _ in inter], mostradas=mostradas_email)
 
     meta = {
         "gerado_em": dt.datetime.now().strftime("%d/%m/%Y %H:%M"),
         "data_iso": hoje.isoformat(),      # o e-mail só anexa o dashboard da MESMA execução
-        "crm_linhas": crm_salesforce.resumo_leiame(crm),
+        "crm_linhas": crm_salesforce.resumo_leiame(crm) + (
+            [f"Faxina do Salesforce: {sum(faxina_crm.values())} pendência(s) em crm\\"
+             f"{crm_salesforce.ARQ_FAXINA} — " + "; ".join(f"{k}: {v}" for k, v in faxina_crm.items())
+             + " (arquivo só para o Operador: fora do e-mail e do anexo)"] if faxina_crm else []) + (
+            [f"Radar no funil: {funil_resumo['mostradas']} contas mostradas pelo e-mail desde "
+             f"{funil_resumo['desde'][8:10]}/{funil_resumo['desde'][5:7]}/{funil_resumo['desde'][:4]}, "
+             f"{funil_resumo['viraram']} viraram oportunidade depois (aba Radar no funil)"] if funil_resumo else []),
         "normas_linha": (f"Normas do BCB: busca de normas indisponível ({normas_problema})"
                          if normas_problema else
                          f"Normas do BCB: {len(normas)} normas dos últimos {normas_bcb.DIAS_JANELA} dias "
@@ -3816,6 +3886,7 @@ def main():
         "visao": visao, "autorizadas": autorizadas, "novidades": novidades,
         "contas": contas, "serie": serie, "contas_vazio": contas_vazio,
         "gatilhos": gat, "calendario": calend, "normas": normas_bcb.para_aba(normas),
+        "funil": funil_linhas, "sugeridos": [{c: s[c] for c in normas_bcb.COLUNAS_PRAZOS} for s in sugeridos],
         "normas_vazio": ("Busca de normas do BCB indisponível nesta execução: " + normas_problema
                          if normas_problema else "Nenhuma norma do BCB nos últimos 35 dias."),
         "calendario_vazio": ("regulatorio.json não encontrado na pasta codigo\\ — o calendário "

@@ -253,3 +253,131 @@ def marca_email(normas, col_novo):
 def para_aba(normas):
     """Linhas na ordem das COLUNAS (sem os campos internos)."""
     return [{c: n.get(c, "") for c in COLUNAS} for n in normas]
+
+
+# ------------------------------------------------------------------ prazos sugeridos (texto da norma)
+# Texto completo: a mesma chamada que a página "exibenormativo" do site faz.
+TEXTO = "https://www.bcb.gov.br/api/conteudo/app/normativos/exibenormativo"
+ARQ_CACHE = ("historico", "normas-prazos.json")
+VERSAO_EXTRATOR = 1                 # mude ao mexer na extração: o cache é refeito
+MAX_TEXTOS_POR_EXECUCAO = 40
+COLUNAS_PRAZOS = ("Norma", "Publicada em", "Data", "Tipo de menção", "Trecho", "Já no calendário", "Link")
+MESES = {"janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4, "maio": 5, "junho": 6, "julho": 7,
+         "agosto": 8, "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12}
+_MES = r"(janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)"
+DATA_TXT = re.compile(r"(\d{1,2})\s*[ºo°]?\s+de\s+" + _MES + r"\s+de\s+(\d{4})", re.I)
+DATA_BASE_TXT = re.compile(r"datas?-bases? de " + _MES + r" de (\d{4})", re.I)
+
+
+def limpa_texto(html_txt):
+    """HTML da norma -> texto, um parágrafo por linha."""
+    s = re.sub(r"(?i)<\s*(br|/p|/div|/li|/h\d|/tr)[^>]*>", "\n", str(html_txt or ""))
+    s = html.unescape(re.sub(r"<[^>]+>", " ", s))
+    s = re.sub(r"[ \t ]+", " ", s)
+    return "\n".join(l.strip() for l in s.splitlines() if l.strip())
+
+
+def texto_da_norma(fetch, tipo, numero):
+    j = fetch(TEXTO, {"p1": tipo, "p2": numero})
+    conteudo = j.get("conteudo") if isinstance(j, dict) else None
+    item = conteudo[0] if isinstance(conteudo, list) and conteudo else conteudo
+    if not isinstance(item, dict) or not item.get("Texto"):
+        return None
+    return limpa_texto(item["Texto"])
+
+
+def prazos_no_texto(texto, hoje):
+    """Datas futuras citadas no texto, com o tipo de menção e o trecho. 'Entre em vigor' (erro
+    de digitação da IN BCB 793) também vale. Datas passadas (norma citada, publicação) saem."""
+    out, vistos = [], set()
+    for par in (texto or "").splitlines():
+        achados = []
+        for m in DATA_TXT.finditer(par):
+            try:
+                d = dt.date(int(m.group(3)), MESES[_sem_acento(m.group(2))], int(m.group(1)))
+            except (ValueError, KeyError):
+                continue
+            achados.append((d, m.start(), m.end(), False))
+        for m in DATA_BASE_TXT.finditer(par):
+            achados.append((dt.date(int(m.group(2)), MESES[_sem_acento(m.group(1))], 1),
+                            m.start(), m.end(), True))
+        for d, ini, fim, data_base in achados:
+            if d < hoje:
+                continue
+            antes = _sem_acento(par[max(0, ini - 160):ini])
+            if data_base:
+                tipo = "a partir da data-base"
+            elif re.search(r"entr[ae] em vigor|vigorar|vigencia", antes):
+                tipo = "vigência"
+            elif re.search(r"\bate\b|prazo|fixado em|limite", antes[-90:]):
+                tipo = "prazo"
+            elif re.search(r"a partir d", antes[-60:]):
+                tipo = "a partir de"
+            else:
+                tipo = "data citada"
+            if (d, tipo) in vistos:
+                continue
+            vistos.add((d, tipo))
+            trecho = par if len(par) <= 320 else \
+                "…" + par[max(0, ini - 170):min(len(par), fim + 130)].strip() + "…"
+            out.append({"data": d, "tipo": tipo, "trecho": trecho,
+                        "data_texto": par[ini:fim]})
+    return sorted(out, key=lambda x: (x["data"], x["tipo"]))
+
+
+def _ja_no_calendario(curta, regs):
+    """A norma já aparece no regulatorio.json (campo norma ou nota)?"""
+    tipo_abrev, numero = curta.rsplit(" ", 1)
+    textos = " || ".join(f"{c.get('norma', '')} {c.get('nota', '')}" for c in (regs or {}).get("calendario") or [])
+    if re.search(re.escape(f"{tipo_abrev} nº {numero}") + r"\b", textos):
+        return True
+    # "Res. CMN nº 5.296/2026, alterada pela 5.348/2026": número com ponto e ano basta
+    return "." in numero and re.search(r"(?<![\d.])" + re.escape(numero) + r"/20\d\d", textos) is not None
+
+
+def prazos_sugeridos(fetch, normas, hoje, base, regs):
+    """Para as normas da janela com produto Matera: datas futuras do texto completo. Cache em
+    historico/normas-prazos.json (a norma publicada não muda). -> (linhas da aba, problemas)."""
+    import json
+    from pathlib import Path
+    arq = Path(base).joinpath(*ARQ_CACHE)
+    try:
+        cache = json.loads(arq.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    linhas, problemas, baixados, novo_cache = [], [], 0, {}
+    for n in normas:
+        if not n.get("_relevante"):
+            continue
+        ch = n["_chave"]
+        reg = cache.get(ch)
+        if not (isinstance(reg, dict) and reg.get("v") == VERSAO_EXTRATOR):
+            if baixados >= MAX_TEXTOS_POR_EXECUCAO:
+                continue
+            baixados += 1
+            tipo, numero = ch.split("|")
+            texto = texto_da_norma(fetch, tipo, int(numero))
+            if texto is None:
+                problemas.append(f"texto da {n['_curta']} indisponível")
+                continue
+            reg = {"v": VERSAO_EXTRATOR,
+                   "prazos": [dict(p, data=p["data"].isoformat()) for p in prazos_no_texto(texto, hoje)]}
+        novo_cache[ch] = reg
+        ja = _ja_no_calendario(n["_curta"], regs)
+        for p in reg["prazos"]:
+            d = dt.date.fromisoformat(p["data"])
+            if d < hoje:
+                continue
+            linhas.append({"Norma": n["Norma"], "Publicada em": n["Publicada em"],
+                           "Data": (p["data_texto"] if p["tipo"] == "a partir da data-base"
+                                    else d.strftime("%d/%m/%Y")),
+                           "Tipo de menção": p["tipo"], "Trecho": p["trecho"],
+                           "Já no calendário": "sim" if ja else "não", "Link": n["Link"],
+                           "_data": d, "_nova": n.get("Novo desde o último e-mail") == "sim"})
+    try:
+        arq.parent.mkdir(exist_ok=True)
+        arq.write_text(json.dumps(novo_cache, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    linhas.sort(key=lambda l: (l["_data"], l["Norma"]))
+    return linhas, problemas

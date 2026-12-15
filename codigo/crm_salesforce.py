@@ -95,31 +95,100 @@ def _linhas_xlsx(caminho):
         wb.close()
 
 
+def _coluna(cab, *termos):
+    """Índice da primeira coluna cujo título contém um dos termos (sem acento), na ordem dos termos."""
+    nomes = [_norm(c) for c in cab]
+    for t in termos:
+        for j, n in enumerate(nomes):
+            if t in n:
+                return j
+    return None
+
+
+def data_br(v):
+    """'15/12/2026' (o Salesforce exporta texto dia/mês/ano) ou data do Excel -> date."""
+    if isinstance(v, dt.datetime):
+        return v.date()
+    if isinstance(v, dt.date):
+        return v
+    m = re.fullmatch(r"\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*", str(v or ""))
+    if not m:
+        return None
+    try:
+        return dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    except ValueError:
+        return None
+
+
+def motivo_invalido(v):
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return "CNPJ vazio"
+    d = re.sub(r"\D", "", str(int(v)) if isinstance(v, (int, float)) and not isinstance(v, bool)
+               and v == int(v) else str(v))
+    if not d or set(d) == {"0"}:
+        return "CNPJ zerado"
+    if len(d) == 11:
+        return "11 dígitos (formato de CPF)"
+    if len(d) == 14 or (isinstance(v, (int, float)) and len(d) < 14):
+        return "dígito verificador não confere"
+    return f"{len(d)} dígitos"
+
+
+NAO = ("false", "falso", "nao", "não", "0", "n", "no")
+
+
 def le_arquivo(caminho):
-    """-> (cnpjs_raiz, coluna_usada, n_linhas, problema). A linha de títulos é a primeira (das
-    30 iniciais) com uma célula contendo "CNPJ": a exportação formatada do Salesforce traz o
-    nome do relatório e os filtros antes da tabela."""
+    """Lê uma exportação. A linha de títulos é a primeira (das 30 iniciais) com uma célula
+    contendo "CNPJ": a exportação formatada do Salesforce traz o nome do relatório e os filtros
+    antes da tabela. -> dict com cnpjs, coluna, linhas, problema, invalidos (linha, nome,
+    valor, motivo) e meta por CNPJ raiz (nome, dono, datas de criação) — só em memória."""
     caminho = Path(caminho)
+    vazio = {"cnpjs": set(), "coluna": "", "linhas": 0, "invalidos": [], "meta": {}}
     try:
         linhas = _linhas_xlsx(caminho) if caminho.suffix.lower() == ".xlsx" else _linhas_csv(caminho)
     except Exception as e:                                   # noqa: BLE001
-        return set(), "", 0, f"{caminho.name} não pôde ser lido ({e.__class__.__name__})"
-    for i, linha in enumerate(linhas[:30]):
-        cols = [j for j, c in enumerate(linha) if "cnpj" in _norm(c)]
-        if cols:
-            j = cols[0]
-            dados = [l for l in linhas[i + 1:] if any(x not in (None, "") for x in l)]
-            cnpjs = {r for l in dados if j < len(l) and (r := cnpj_raiz(l[j]))}
-            problema = "" if cnpjs or not dados else \
-                f"{caminho.name}: nenhum CNPJ válido na coluna '{linha[j]}'"
-            return cnpjs, str(linha[j]), len(dados), problema
-    return set(), "", 0, f"{caminho.name}: nenhuma coluna com 'CNPJ' no título"
+        return dict(vazio, problema=f"{caminho.name} não pôde ser lido ({e.__class__.__name__})")
+    for i, cab in enumerate(linhas[:30]):
+        j = _coluna(cab, "cnpj")
+        if j is None:
+            continue
+        j_nome = _coluna(cab, "nome da conta", "nome")
+        j_dono = _coluna(cab, "propriet", "owner", "dono")
+        j_cria = _coluna(cab, "data de cria", "created")
+        j_cli = _coluna(cab, "cliente matera")      # se o relatório trouxer não-clientes, filtra
+        res = dict(vazio, coluna=str(cab[j]), cnpjs=set(), invalidos=[], meta={})
+        for k, l in enumerate(linhas[i + 1:], start=i + 2):
+            if not any(x not in (None, "") for x in l):
+                continue
+            if j_cli is not None and j_cli < len(l) and _norm(l[j_cli]) in NAO:
+                continue
+            res["linhas"] += 1
+            pega = lambda jj: l[jj] if jj is not None and jj < len(l) else None   # noqa: E731
+            r = cnpj_raiz(pega(j))
+            if not r:
+                res["invalidos"].append({"linha": k, "nome": str(pega(j_nome) or ""),
+                                         "valor": "" if pega(j) is None else str(pega(j)),
+                                         "motivo": motivo_invalido(pega(j))})
+                continue
+            res["cnpjs"].add(r)
+            m = res["meta"].setdefault(r, {"nome": "", "dono": "", "criacao": []})
+            m["nome"] = m["nome"] or str(pega(j_nome) or "")
+            m["dono"] = m["dono"] or str(pega(j_dono) or "")
+            d = data_br(pega(j_cria))
+            if d:
+                m["criacao"].append(d)
+        res["problema"] = "" if res["cnpjs"] or not res["linhas"] else \
+            f"{caminho.name}: nenhum CNPJ válido na coluna '{cab[j]}'"
+        return res
+    return dict(vazio, problema=f"{caminho.name}: nenhuma coluna com 'CNPJ' no título")
 
 
 def le_crm(base, hoje):
-    """-> {"situacao": {cnpj8: rótulo}, "arquivos": [...], "problemas": [...], "ativo": bool}."""
+    """-> {"situacao": {cnpj8: rótulo}, "meta": {rótulo: {cnpj8: {...}}}, "invalidos": [...],
+    "arquivos": [...], "problemas": [...], "ativo": bool}. Nada disso é gravado no histórico."""
     pasta = Path(base) / PASTA
-    res = {"situacao": {}, "arquivos": [], "problemas": [], "ativo": pasta.is_dir()}
+    res = {"situacao": {}, "meta": {}, "invalidos": [], "arquivos": [], "problemas": [],
+           "ativo": pasta.is_dir()}
     if not pasta.is_dir():
         return res
     por_tipo = {}
@@ -131,17 +200,20 @@ def le_crm(base, hoje):
             res["problemas"].append(f"pasta crm sem arquivo de {prefixo} (.csv ou .xlsx)")
             continue
         arq = max(achados, key=lambda p: p.stat().st_mtime)
-        cnpjs, coluna, n, problema = le_arquivo(arq)
+        lido = le_arquivo(arq)
         exportado = dt.date.fromtimestamp(arq.stat().st_mtime)
         idade = (hoje - exportado).days
         res["arquivos"].append({"tipo": prefixo, "nome": arq.name, "exportado_em": exportado,
-                                "idade": idade, "coluna": coluna, "linhas": n, "validos": len(cnpjs)})
-        if problema:
-            res["problemas"].append(problema)
+                                "idade": idade, "coluna": lido["coluna"], "linhas": lido["linhas"],
+                                "validos": len(lido["cnpjs"]), "recusados": len(lido["invalidos"])})
+        if lido["problema"]:
+            res["problemas"].append(lido["problema"])
         if idade > DIAS_VALIDADE:
             res["problemas"].append(f"{arq.name} foi exportado em {exportado.strftime('%d/%m/%Y')} "
                                     f"({idade} dias) — exporte de novo do Salesforce")
-        por_tipo[rotulo] = cnpjs
+        por_tipo[rotulo] = lido["cnpjs"]
+        res["meta"][rotulo] = lido["meta"]
+        res["invalidos"] += [dict(x, arquivo=arq.name) for x in lido["invalidos"]]
     clientes, oport = por_tipo.get(CLIENTE, set()), por_tipo.get(OPORTUNIDADE, set())
     for c in clientes | oport:
         res["situacao"][c] = AMBOS if c in clientes and c in oport else (
@@ -210,6 +282,117 @@ def _sinal(nome, cnpj, situacao, evs, gatilhos_novos):
             "_ultimo": max((e["data"] for e in evs), default=dt.date.min)}
 
 
+def donos(crm):
+    """Dono da conta no Salesforce por CNPJ raiz (cliente primeiro, depois a oportunidade)."""
+    out = {}
+    for rotulo in (CLIENTE, OPORTUNIDADE):
+        for c, m in (crm.get("meta") or {}).get(rotulo, {}).items():
+            if m.get("dono") and c not in out:
+                out[c] = m["dono"]
+    return out
+
+
+# eventos do radar que, num cliente ou numa negociação, são risco ou mudança na conta
+RISCO = {"Deixou de ser autorizada": "deixou de ser autorizada",
+         "Mudou de situação": "mudou de situação no BCB",
+         "Mudou de razão social": "trocou de razão social",
+         "Mudou de tipo de licença": "mudou de licença",
+         "Saiu do Pix": "saiu do Pix",
+         "Saiu do Open Finance": "saiu do Open Finance"}
+
+
+def alertas_em_clientes(novidades, gatilhos, situacao, dono_de, col_novo):
+    """Alertas para quem cuida da conta: eventos de risco (desde o último e-mail — a aba
+    Novidades já cobre esse período) e mudança de grupo no IF.data, em quem tem situação no
+    Salesforce. -> [{"Conta", "CNPJ raiz", "Salesforce", "Dono", "Alertas": [...]}]."""
+    out = {}
+    for n in novidades:
+        c, cat = n.get("CNPJ raiz") or "", n.get("Categoria")
+        if cat not in RISCO or not c or not situacao.get(c):
+            continue
+        reg = out.setdefault(c, {"Conta": n.get("Item", ""), "CNPJ raiz": c, "Salesforce": situacao[c],
+                                 "Dono": dono_de.get(c, ""), "Alertas": []})
+        detalhe = str(n.get("Detalhe") or "").split(" | ")[0].split(" — ")[0].strip()
+        texto = RISCO[cat] + (f" ({detalhe[:90]})" if detalhe and cat != "Mudou de razão social" else "")
+        if texto not in reg["Alertas"]:
+            reg["Alertas"].append(texto)
+    for g in gatilhos:
+        c = g.get("CNPJ raiz") or ""
+        if g.get("Gatilho") == "Mudou de grupo (IF.data)" and g.get(col_novo) == "sim" \
+                and c and situacao.get(c):
+            reg = out.setdefault(c, {"Conta": g.get("Conta", ""), "CNPJ raiz": c, "Salesforce": situacao[c],
+                                     "Dono": dono_de.get(c, ""), "Alertas": []})
+            if "mudou de grupo no IF.data" not in reg["Alertas"]:
+                reg["Alertas"].append("mudou de grupo no IF.data")
+    return sorted(out.values(), key=lambda r: r["Conta"])
+
+
+ARQ_FAXINA = "faxina-salesforce.xlsx"
+
+
+def faxina(crm, autorizadas, estados, cnpjs_em_processo, base):
+    """crm\\faxina-salesforce.xlsx: o que está errado ou estranho no CRM, para o Operador
+    corrigir no Salesforce. Fica na pasta crm (fora do git, do e-mail e do anexo).
+    -> {pendência: quantidade}."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    aut = {l["CNPJ raiz"]: l for l in autorizadas if l.get("CNPJ raiz")}
+    visto_em = {}
+    for e in estados:                         # em ordem: fica a última data no cadastro
+        for c in (e.get("autorizadas") or {}):
+            visto_em[c] = e.get("data", "")
+
+    def fora(c):
+        if c in visto_em:
+            d = visto_em[c]
+            return f"saiu do cadastro do BCB (última vez visto pelo radar em {d[8:10]}/{d[5:7]}/{d[:4]})"
+        if c in cnpjs_em_processo:
+            return "pedido de autorização em análise no BCB (ainda não autorizada)"
+        return "nunca apareceu no cadastro de autorizadas: empresa não regulada pelo BCB ou CNPJ trocado"
+    clientes = (crm.get("meta") or {}).get(CLIENTE, {})
+    oport = (crm.get("meta") or {}).get(OPORTUNIDADE, {})
+    abas = {
+        "CNPJ inválido": [{"Arquivo": x["arquivo"], "Linha do arquivo": x["linha"], "Conta": x["nome"],
+                           "CNPJ como está": x["valor"], "Motivo": x["motivo"]} for x in crm.get("invalidos", [])],
+        "Cliente fora do cadastro": [{"Conta": m["nome"], "CNPJ raiz": c, "Dono": m["dono"], "Situação": fora(c)}
+                                     for c, m in sorted(clientes.items()) if c not in aut],
+        "Cliente com situação especial": [
+            {"Conta": m["nome"], "CNPJ raiz": c, "Dono": m["dono"], "Situação no BCB": aut[c].get("Situação")}
+            for c, m in sorted(clientes.items())
+            if c in aut and aut[c].get("Situação") not in (None, "", "Autorizada em Atividade")],
+        "Oportunidade em quem saiu": [{"Conta": m["nome"], "CNPJ raiz": c, "Dono": m["dono"], "Situação": fora(c)}
+                                      for c, m in sorted(oport.items()) if c not in aut and c in visto_em],
+    }
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Resumo"
+    ws.append(["Pendência", "Quantidade", "O que fazer"])
+    dicas = {"CNPJ inválido": "corrigir o CNPJ no Salesforce: sem ele a conta não entra no cruzamento",
+             "Cliente fora do cadastro": "conferir o CNPJ; se a instituição saiu do mercado, rever o cadastro do cliente",
+             "Cliente com situação especial": "avisar quem cuida da conta: autorizada sem atividade, em liquidação etc.",
+             "Oportunidade em quem saiu": "fechar ou rever a oportunidade: a instituição deixou o cadastro do BCB"}
+    for k, v in abas.items():
+        ws.append([k, len(v), dicas[k]])
+    for nome, linhas in abas.items():
+        wsa = wb.create_sheet(nome[:31])
+        if not linhas:
+            wsa["A1"] = "Nenhuma pendência."
+            continue
+        wsa.append(list(linhas[0]))
+        for l in linhas:
+            wsa.append([l[c] for c in linhas[0]])
+    for w in wb.worksheets:
+        for cell in w[1]:
+            cell.font = Font(bold=True)
+        for col in "ABCDE":
+            w.column_dimensions[col].width = 45
+    destino = Path(base) / PASTA / ARQ_FAXINA
+    tmp = destino.with_name("~tmp-" + ARQ_FAXINA)
+    wb.save(tmp)
+    tmp.replace(destino)
+    return {k: len(v) for k, v in abas.items()}
+
+
 def resumo_leiame(crm):
     """Linhas para o Leia-me: o que foi lido, de quando, quantos CNPJs válidos."""
     if not crm["ativo"]:
@@ -217,5 +400,7 @@ def resumo_leiame(crm):
                 "em negociação (ver README)."]
     out = [f"Salesforce: {a['nome']} ({a['tipo']}), exportado em "
            f"{a['exportado_em'].strftime('%d/%m/%Y')}, coluna '{a['coluna']}': {a['validos']} CNPJs "
-           f"válidos em {a['linhas']} linhas" for a in crm["arquivos"]]
+           f"válidos em {a['linhas']} linhas"
+           + (f" ({a['recusados']} recusado(s): ver {ARQ_FAXINA})" if a.get("recusados") else "")
+           for a in crm["arquivos"]]
     return out + [f"Salesforce: {p}" for p in crm["problemas"]]

@@ -13,7 +13,8 @@ Roda contra a planilha mais recente e valida em 7 camadas:
   H. Gatilhos      — gatilhos para o SDR, fichas e calendário regulatório
   I. E-mail        — o que mudou desde o último e-mail: contas, gatilhos, prazos, memória, anexos
   J. Normas        — normas novas do BCB conferidas na busca de normas ao vivo
-  K. Salesforce    — clientes e negociações fora da prospecção (pasta crm, relida aqui)
+  K. Salesforce    — clientes e negociações fora da prospecção, alertas e faxina (pasta crm, relida aqui)
+  L. Funil         — contas que o e-mail mostrou x oportunidades no Salesforce
 
 Uso: python testes_validacao.py
 Saída: relatório PASS/FAIL por teste + detalhes de cada divergência encontrada.
@@ -1988,10 +1989,10 @@ def main():
             if nome and len(nome) > 8 and re.search(r"(?:: |, |• )" + re.escape(nome) + r"(?:,| —| …|\)|$)", b, re.M):
                 err.append("instituição com Salesforce citada na prospecção")
                 break
-    secao = (corpo_i.split("CLIENTES E NEGOCIAÇÕES COM SINAL NOVO", 1)[1].split("\n\n", 1)[0]
-             if "CLIENTES E NEGOCIAÇÕES COM SINAL NOVO" in corpo_i else "")
+    secao = (corpo_i.split("CLIENTES E NEGOCIAÇÕES", 1)[1].split("\n\n", 1)[0]
+             if "CLIENTES E NEGOCIAÇÕES" in corpo_i else "")
     for linha in secao.splitlines()[1:]:
-        m = re.match(r"\s+• (.+?) \((.+?)\) — ", linha)
+        m = re.match(r"\s+• (?:⚠ )?(.+?) \((.+?)\) — ", linha)
         if m and m.group(1) not in nomes_marcados | {_ger._curto(str(g.get("Conta"))) for g in gat_i if g.get("Salesforce")}:
             err.append("seção de clientes cita quem não tem situação no Salesforce")
     teste(f"K2 clientes e negociações fora da prospecção ({len(marcados)} marcados)", not err, str(err[:3]))
@@ -2042,6 +2043,207 @@ def main():
             err.append(f"cnpj_raiz({v!r}) = {_crm.cnpj_raiz(v)!r}, esperado {esp!r}")
     teste("K3 leitor do Salesforce: CSV/xlsx com cabeçalho do relatório, CPF/zero/DV recusados, "
           "grupos e arquivo velho", not err, str(err[:3]))
+
+    # J4 — extração de prazos do texto da norma, em frases fixas (inclusive o "entre em vigor"
+    #      da IN BCB 793, a data passada de norma citada e a data-base que não é início)
+    hoje_t = dt.date(2026, 12, 15)
+    casos_p = [("Art. 7º Esta Resolução entra em vigor em 1º de janeiro de 2027.", [(dt.date(2027, 1, 1), "vigência")]),
+               ("Art. 4º Esta Instrução Normativa entre em vigor em 4 de janeiro de 2027.", [(dt.date(2027, 1, 4), "vigência")]),
+               ("O prazo de adequação das informações é fixado em 1o de abril de 2027 para recebimento dos dados.",
+                [(dt.date(2027, 4, 1), "prazo")]),
+               ("devem ser remetidas a partir da data-base de janeiro de 2027 ou da primeira data-base",
+                [(dt.date(2027, 1, 1), "a partir da data-base")]),
+               ("tendo em vista a Resolução CMN nº 5.296, de 23 de abril de 2026, e a Lei", []),
+               ("g) as sociedades prestadoras de serviços de ativos virtuais, em relação às datas-bases anteriores a janeiro de 2027", [])]
+    err = []
+    for texto, esperado in casos_p:
+        obtido = [(p["data"], p["tipo"]) for p in _nb.prazos_no_texto(texto, hoje_t)]
+        if obtido != esperado:
+            err.append(f"{texto[:40]}… -> {obtido}")
+    teste("J4 prazos no texto da norma: vigência, prazo, data-base; sem data passada nem 'anteriores a'",
+          not err, str(err[:3]))
+
+    # J5 — cada prazo sugerido: o trecho está no texto oficial (baixado aqui) e a marca 'já no
+    #      calendário' bate com o regulatorio.json
+    sug_j = [s for s in (le_aba(wb, "Prazos sugeridos") if "Prazos sugeridos" in wb.sheetnames else [])
+             if s.get("Norma")]
+    import html as _html
+    reg_txt = " || ".join(f"{c.get('norma', '')} {c.get('nota', '')}" for c in
+                          json.loads((PASTA / "codigo" / "regulatorio.json").read_text(encoding="utf-8-sig"))["calendario"])
+    err, textos_j = [], {}
+    for s in sug_j:
+        tipo, numero = str(s["Norma"]).split(" nº ")
+        chave_t = (tipo, numero)
+        if chave_t not in textos_j and len(textos_j) < 8:
+            try:
+                jt = requests.get("https://www.bcb.gov.br/api/conteudo/app/normativos/exibenormativo",
+                                  params={"p1": tipo, "p2": int(numero.replace(".", ""))}, headers=HEADERS,
+                                  timeout=120).json()
+                bruto = jt["conteudo"][0]["Texto"]
+                textos_j[chave_t] = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", bruto)))
+            except Exception as e:                               # noqa: BLE001
+                textos_j[chave_t] = None
+                err.append(f"{s['Norma']}: texto indisponível no teste ({e.__class__.__name__})")
+        texto_n = textos_j.get(chave_t)
+        if texto_n:
+            trecho = re.sub(r"\s+", " ", str(s["Trecho"]).strip("…").strip())
+            if trecho[:120] not in texto_n:
+                err.append(f"{s['Norma']}: trecho não está no texto oficial")
+        abrev = ABREV_J[tipo]
+        ja = (re.search(re.escape(f"{abrev} nº {numero}") + r"\b", reg_txt) is not None
+              or ("." in numero and re.search(r"(?<![\d.])" + re.escape(numero) + r"/20\d\d", reg_txt) is not None))
+        if (s.get("Já no calendário") == "sim") != ja:
+            err.append(f"{s['Norma']}: 'já no calendário' errado")
+    teste(f"J5 prazos sugeridos conferidos no texto oficial ({len(sug_j)} sugestões, {len(textos_j)} normas lidas)",
+          not err, str(err[:3]))
+
+    # K4 — alertas em clientes: todo ⚠ é de quem tem situação no Salesforce e tem evento de
+    #      risco na aba Novidades (ou mudança de grupo nova); e nenhum risco ficou sem alerta
+    RISCO_K = ("Deixou de ser autorizada", "Mudou de situação", "Mudou de razão social",
+               "Mudou de tipo de licença", "Saiu do Pix", "Saiu do Open Finance")
+    nov_k = le_aba(wb, "Novidades")
+    situ_tab = {str(a["CNPJ raiz"]).zfill(8): a.get("Salesforce") for a in aut if a["CNPJ raiz"]}
+    situ_tab.update({c: s for c, s in situ_k.items() if c not in situ_tab})
+    com_risco = {_ger._curto(str(n["Item"])) for n in nov_k if n["Categoria"] in RISCO_K
+                 and situ_tab.get(str(n.get("CNPJ raiz") or "").zfill(8) if n.get("CNPJ raiz") else "")}
+    com_risco |= {_ger._curto(str(g["Conta"])) for g in gat_i if g["Gatilho"] == "Mudou de grupo (IF.data)"
+                  and g.get("Novo desde o último e-mail") == "sim" and g.get("Salesforce")}
+    alertados = set(re.findall(r"^\s+• ⚠ (.+?) \(", secao, re.M))
+    err = []
+    if alertados - com_risco:
+        err.append(f"{len(alertados - com_risco)} alerta(s) sem evento de risco")
+    if com_risco - alertados and len(alertados) < 10:
+        err.append(f"{len(com_risco - alertados)} risco(s) sem alerta")
+    # cenário fixo: o caminho do alerta é exercitado mesmo na semana sem risco real
+    sint = _crm.alertas_em_clientes(
+        [{"Categoria": "Deixou de ser autorizada", "Item": "BANCO X", "CNPJ raiz": "11111111", "Detalhe": "Cancelada | Banco Múltiplo"},
+         {"Categoria": "Nova autorizada", "Item": "BANCO Y", "CNPJ raiz": "22222222", "Detalhe": ""},
+         {"Categoria": "Saiu do Pix", "Item": "IP Z", "CNPJ raiz": "33333333", "Detalhe": ""}],
+        [{"Gatilho": "Mudou de grupo (IF.data)", "Conta": "BANCO X", "CNPJ raiz": "11111111", "Novo desde o último e-mail": "sim"}],
+        {"11111111": "Cliente", "22222222": "Cliente"}, {"11111111": "Fulano"}, "Novo desde o último e-mail")
+    if [(a["CNPJ raiz"], a["Dono"], a["Alertas"]) for a in sint] != [
+            ("11111111", "Fulano", ["deixou de ser autorizada (Cancelada)", "mudou de grupo no IF.data"])]:
+        err.append(f"cenário fixo: {[(a['CNPJ raiz'], a['Alertas']) for a in sint]}")
+    teste(f"K4 alertas em clientes = eventos de risco de quem está no Salesforce ({len(alertados)} alerta(s))",
+          not err, str(err))
+
+    # K5 — faxina do Salesforce: arquivo desta execução, com os recusados e os clientes fora do
+    #      cadastro recalculados aqui (só contagens no relatório)
+    err = []
+    fax = pasta_k / "faxina-salesforce.xlsx"
+    if pasta_k.is_dir() and situ_k:
+        if not fax.exists() or dt.date.fromtimestamp(fax.stat().st_mtime) < data_planilha:
+            err.append("faxina-salesforce.xlsx ausente ou de outra execução")
+        else:
+            wbf = load_workbook(fax, read_only=True, data_only=True)
+            qtd = {r[0]: r[1] for r in wbf["Resumo"].iter_rows(min_row=2, values_only=True) if r[0]}
+            recusados = 0
+            for pref in ("clientes", "oportunidades"):
+                arqs = [p for p in pasta_k.iterdir() if p.name.lower().startswith(pref) and p.suffix.lower() in (".csv", ".xlsx")]
+                if not arqs or max(arqs, key=lambda p: p.stat().st_mtime).suffix.lower() != ".xlsx":
+                    continue                     # releitura própria só de .xlsx (o .csv fica com o K1)
+                wbk = load_workbook(max(arqs, key=lambda p: p.stat().st_mtime), read_only=True, data_only=True)
+                linhas_k = [list(r) for r in wbk.worksheets[0].iter_rows(values_only=True)]
+                for i, l in enumerate(linhas_k[:30]):
+                    js = [j for j, c in enumerate(l) if "cnpj" in str(c or "").lower()]
+                    if js:
+                        jc = next((j for j, c in enumerate(l) if "cliente matera" in str(c or "").lower()), None)
+                        recusados += sum(1 for x in linhas_k[i + 1:] if any(v not in (None, "") for v in x)
+                                         and not (jc is not None and str(x[jc]).strip().lower() in ("false", "não", "nao", "0"))
+                                         and not raiz_k(x[js[0]] if js[0] < len(x) else None))
+                        break
+            clientes_k = {c for c, s in situ_k.items() if s in ("Cliente", "Cliente com oportunidade aberta")}
+            fora_k = len(clientes_k - set(aut_por_cnpj))
+            if qtd.get("CNPJ inválido") != recusados:
+                err.append(f"CNPJ inválido: faxina {qtd.get('CNPJ inválido')}, recalculado {recusados}")
+            if qtd.get("Cliente fora do cadastro") != fora_k:
+                err.append(f"Cliente fora do cadastro: faxina {qtd.get('Cliente fora do cadastro')}, recalculado {fora_k}")
+    teste(f"K5 faxina do Salesforce recalculada ({'pasta crm presente' if pasta_k.is_dir() else 'sem pasta crm'})",
+          not err, str(err))
+
+    # ================= L. O RADAR NO FUNIL =================
+    print("--- L. O radar no funil (contas mostradas x Salesforce)")
+    import funil_radar as _fr
+    hist_l = _fr.le(PASTA)
+    funil_aba = [f for f in (le_aba(wb, "Radar no funil") if "Radar no funil" in wb.sheetnames else []) if f.get("CNPJ raiz")]
+    err = []
+    if pasta_k.is_dir() and hist_l["contas"] and situ_k:
+        # leitor próprio das datas de criação das oportunidades abertas
+        criacao_l = collections.defaultdict(list)
+        arqs = [p for p in pasta_k.iterdir() if p.name.lower().startswith("oportunidades") and p.suffix.lower() == ".xlsx"]
+        if arqs:
+            wbo = load_workbook(max(arqs, key=lambda p: p.stat().st_mtime), read_only=True, data_only=True)
+            lo = [list(r) for r in wbo.worksheets[0].iter_rows(values_only=True)]
+            jc = next(j for j, c in enumerate(lo[0]) if "cnpj" in str(c or "").lower())
+            jd = next((j for j, c in enumerate(lo[0]) if "data de cria" in str(c or "").lower()), None)
+            for x in lo[1:]:
+                r = raiz_k(x[jc] if jc < len(x) else None)
+                m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", str(x[jd]).strip()) if jd is not None else None
+                if r and m:
+                    criacao_l[r].append(dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1))))
+        clientes_l = {c for c, s in situ_k.items() if s.startswith("Cliente")}
+        if {str(f["CNPJ raiz"]).zfill(8) for f in funil_aba} != set(hist_l["contas"]):
+            err.append("aba Radar no funil ≠ histórico do funil")
+        for f in funil_aba:
+            c = str(f["CNPJ raiz"]).zfill(8)
+            h = hist_l["contas"][c]
+            p = dt.date.fromisoformat(h["primeiro_email"])
+            cr = sorted(criacao_l.get(c, []))
+            depois = [d for d in cr if p <= d <= p + dt.timedelta(days=180)]
+            if depois or c in hist_l["conversoes"]:
+                esp = "Virou oportunidade"
+            elif cr and cr[0] < p:
+                esp = "Já estava em negociação"
+            elif c in clientes_l:
+                esp = "É cliente da Matera"
+            else:
+                esp = "Sem oportunidade"
+            if f["Resultado"] != esp:
+                err.append(f"{c}: aba '{f['Resultado']}', recalculado '{esp}'")
+        m = re.search(r"(\d+) contas mostradas · (\d+) viraram oportunidade.*?· (\d+) já estavam em negociação · (\d+) são clientes",
+                      corpo_i)
+        cont = collections.Counter(f["Resultado"] for f in funil_aba)
+        if not m or (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))) != (
+                len(funil_aba), cont["Virou oportunidade"], cont["Já estava em negociação"], cont["É cliente da Matera"]):
+            err.append(f"resumo do funil no e-mail não bate com a aba ({m and m.group(0)[:60]})")
+    teste(f"L1 radar no funil recalculado com as datas de criação do Salesforce ({len(funil_aba)} contas)",
+          not err, str(err[:3]))
+
+    # L2 — regras do funil em cenários fixos (pasta temporária, dados fictícios)
+    err = []
+    with _tf.TemporaryDirectory() as tmp:
+        m1 = [{"cnpj": "11111111", "conta": "A", "produto": "Core", "origem": "Conta da semana"},
+              {"cnpj": "22222222", "conta": "B", "produto": "Crédito", "origem": "Gatilho: X"},
+              {"cnpj": "33333333", "conta": "C", "produto": "Core", "origem": "Conta da semana"},
+              {"cnpj": "44444444", "conta": "D", "produto": "Core", "origem": "Conta da semana"}]
+        _fr.registra_envio(tmp, m1, "2027-01-04")
+        _fr.registra_envio(tmp, m1[:1], "2027-01-04")             # reenvio no mesmo dia
+        _fr.registra_envio(tmp, m1[:1], "2027-01-11")
+        if _fr.le(tmp)["contas"]["11111111"]["emails"] != 2:
+            err.append("reenvio no mesmo dia contou duas vezes")
+        crm_t = {"ativo": True, "meta": {"Oportunidade aberta": {
+                    "11111111": {"criacao": [dt.date(2027, 1, 20)]},       # depois do 1º e-mail
+                    "22222222": {"criacao": [dt.date(2026, 11, 1)]}},     # antes: já em negociação
+                 "Cliente": {"33333333": {"criacao": []}}}}
+        linhas_t, res_t = _fr.avalia(tmp, crm_t, {}, dt.date(2027, 2, 1), "Cliente", "Oportunidade aberta")
+        r_t = {l["CNPJ raiz"]: l["Resultado"] for l in linhas_t}
+        if r_t != {"11111111": "Virou oportunidade", "22222222": "Já estava em negociação",
+                   "33333333": "É cliente da Matera", "44444444": "Sem oportunidade"}:
+            err.append(f"classificação: {r_t}")
+        if not res_t or res_t["viraram"] != 1 or res_t["mediana_dias"] != 16:
+            err.append(f"resumo: {res_t}")
+        crm_t["meta"]["Oportunidade aberta"].pop("11111111")       # oportunidade fechou
+        r2 = {l["CNPJ raiz"]: l["Resultado"] for l in _fr.avalia(tmp, crm_t, {}, dt.date(2027, 3, 1), "Cliente", "Oportunidade aberta")[0]}
+        if r2["11111111"] != "Virou oportunidade":
+            err.append("conversão se perdeu quando a oportunidade fechou")
+        nomeados = _fr.gatilhos_nomeados(
+            [{"Gatilho": "T", "Conta": f"X{i}", "CNPJ raiz": f"9999999{i}", "Novo desde o último e-mail": "sim"} for i in range(6)]
+            + [{"Gatilho": "T", "Conta": "Cli", "CNPJ raiz": "88888888", "Novo desde o último e-mail": "sim", "Salesforce": "Cliente"}],
+            True, "Novo desde o último e-mail")
+        if [g["Conta"] for g in nomeados] != ["X0", "X1", "X2", "X3"]:
+            err.append(f"gatilhos nomeados: {[g['Conta'] for g in nomeados]}")
+    teste("L2 regras do funil: reenvio, conversão depois do e-mail, já em negociação, cliente e "
+          "conversão que sobrevive ao fechamento", not err, str(err[:3]))
 
     # ================= RESUMO =================
     total = len(RESULTADOS)

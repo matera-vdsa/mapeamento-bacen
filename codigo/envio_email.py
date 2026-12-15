@@ -21,6 +21,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from pathlib import Path
 
+import funil_radar
 import memoria_email
 
 SERVICO_KEYRING = "matera-clipping-ses"   # a senha que o configurar-ses do clipping guardou
@@ -31,7 +32,7 @@ ROXO, VERDE, PRETO, CINZA, FUNDO = "#461CDC", "#6BFF50", "#000023", "#5f6470", "
 _EMAIL = re.compile(r"^[^@\s<>\"',;]+@[^@\s<>\"',;]+\.[A-Za-z]{2,}$")
 SECOES = ("EM NÚMEROS", "CONTAS DA SEMANA", "GATILHOS PARA PROSPECÇÃO",
           "PRÓXIMOS PRAZOS REGULATÓRIOS", "NORMAS NOVAS DO BCB", "PARA AÇÃO",
-          "CLIENTES E NEGOCIAÇÕES COM SINAL NOVO", "TENDÊNCIA E PAUTA", "CONSOLIDAÇÃO E SAÍDAS")
+          "CLIENTES E NEGOCIAÇÕES", "O RADAR NO FUNIL", "TENDÊNCIA E PAUTA", "CONSOLIDAÇÃO E SAÍDAS")
 LINK_BCB = "https://www.bcb.gov.br/"       # o e-mail só põe link para o site do BCB
 
 
@@ -442,6 +443,11 @@ def envia_radar(base, conta_ses_txt, *, so_operador=False, motivo="", teste=Fals
         else:
             _ok_mem, msg_mem = memoria_email.promove(base, plano,
                                                      dt.datetime.now().strftime("%d/%m/%Y %H:%M"))
+            if _ok_mem:              # o funil soma o que este e-mail mostrou ao time
+                try:
+                    funil_radar.registra_envio(base, plano.get("mostradas"), plano["data"])
+                except OSError as e:
+                    msg_mem += f"; histórico do funil não gravado ({e.__class__.__name__})"
         info = f"{msg_mem[:1].upper()}{msg_mem[1:]}."
     else:
         info = info if not ok else ""
