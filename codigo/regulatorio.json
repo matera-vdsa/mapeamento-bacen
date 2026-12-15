@@ -1,7 +1,7 @@
 {
  "_leia": "Mantido à mão. Cada item precisa de norma e URL oficial (https); sem isso o radar o ignora. Prazo vencido sai sozinho. 'alcance': total = todo o recorte; parcial = só parte dele (motivo_alcance). Revise a cada trimestre e atualize 'revisado_em'.",
  "revisado_em": "2026-12-15",
- "fonte_da_revisao": "Pesquisa em bcb.gov.br (normativos), planalto.gov.br e gov.br/receitafederal em 04/12/2026; amostra conferida no texto oficial: Res. BCB 587/2026, Res. Conjunta 16/2025, Res. CMN 5.194/2024, Res. BCB 436/2024, Res. CMN 5.296/2026. Revisão de 15/12/2026 com as normas novas do BCB listadas pelo radar, todas lidas no texto oficial: Res. BCB 614 (LCRS), 615 (DLO), 616 (RWADRC/RWASENS) e IN BCB 792 (doc. 2061) e 793 (doc. 6209); a Res. BCB 617 (boleto de cobrança dinâmico) não tem data fixa e ficou de fora. Na mesma data, lidas no texto oficial as quatro normas que a aba Prazos sugeridos apontou fora do calendário: Res. Conjunta 22 (negociação de direitos creditórios), Res. CMN 5.345 e Res. BCB 611 (Estatística Fiscal – Rubricas Contábeis Selecionadas) e Res. BCB 618 (a Res. CMN 5.346 para as instituições do Cosif da Res. BCB 92); âmbitos conferidos nas Res. CMN 4.911 e 4.966 e Res. BCB 92, 146 e 352. Ficaram de fora as datas sem obrigação nova: a vigência em 1º/1/2027 dos demais dispositivos da Res. BCB 618 e as faculdades (redefinir hedge, demonstrações em Cosif até 2028).",
+ "fonte_da_revisao": "Pesquisa em bcb.gov.br (normativos), planalto.gov.br e gov.br/receitafederal em 04/12/2026; amostra conferida no texto oficial: Res. BCB 587/2026, Res. Conjunta 16/2025, Res. CMN 5.194/2024, Res. BCB 436/2024, Res. CMN 5.296/2026. Revisão de 15/12/2026 com as normas novas do BCB listadas pelo radar, todas lidas no texto oficial: Res. BCB 614 (LCRS), 615 (DLO), 616 (RWADRC/RWASENS) e IN BCB 792 (doc. 2061) e 793 (doc. 6209); a Res. BCB 617 (boleto de cobrança dinâmico) não tem data fixa e ficou de fora. Na mesma data, lidas no texto oficial as quatro normas que a aba Prazos sugeridos apontou fora do calendário: Res. Conjunta 22 (negociação de direitos creditórios), Res. CMN 5.345 e Res. BCB 611 (Estatística Fiscal – Rubricas Contábeis Selecionadas) e Res. BCB 618 (a Res. CMN 5.346 para as instituições do Cosif da Res. BCB 92); âmbitos conferidos nas Res. CMN 4.911 e 4.966 e Res. BCB 92, 146 e 352. Ficaram de fora as datas sem obrigação nova: a vigência em 1º/1/2027 dos demais dispositivos da Res. BCB 618 e as faculdades (redefinir hedge, demonstrações em Cosif até 2028). Incluídas a pedido a Res. BCB 579 e o par dela para as IFs, a Res. CMN 5.317 (ambas de 25/6/2026): remessa dos documentos contábeis individuais pela líder do conglomerado a partir de 1º/1/2028 e pelos sistemas cooperativos a partir da data-base de julho de 2028, e os cinco blocos que voltam ao Relatório do Conglomerado Prudencial na data-base de dezembro de 2027.",
  "tipos_regulados_bcb": {
   "tipos": [
    "Instituição de Pagamento",
@@ -1082,6 +1082,63 @@
    "nota": "Adiada de 1º/1/2027. Para IP, DTVM, CTVM, corretora de câmbio, administradora de consórcio e prestadora de serviços de ativos virtuais vale a Res. BCB nº 618/2026 (Cap. IV do Título II da Res. BCB nº 352/2023), com a mesma data.",
    "alcance": "parcial",
    "motivo_alcance": "só quem usa contabilidade de hedge"
+  },
+  {
+   "tema": "COSIF/CADOC",
+   "obrigacao": "Balancetes e balanços individuais de quem integra conglomerado prudencial passam a ir para a instituição líder, que os remete ao BCB junto com os documentos consolidados; quem não integra conglomerado segue remetendo direto ao BCB.",
+   "prazo": "2028-01-01",
+   "aplica_a": {
+    "tipos": [],
+    "segmentos": [],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "Res. CMN nº 5.317/2026 (altera a Res. CMN nº 4.911/2021)",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5317",
+   "confianca": "alta",
+   "nota": "Para IP, DTVM, CTVM, corretora de câmbio, administradora de consórcio e prestadora de serviços de ativos virtuais vale a Res. BCB nº 579/2026, com a mesma data. A Estatística Fiscal vai direto ao BCB. Pelo texto que passa a valer (Res. BCB nº 579 e 611/2026), o prazo do dia 18 do mês seguinte (art. 15, II, 'a', da Res. BCB nº 146/2021) fica só para a Estatística Fiscal e os balancetes passam ao prazo dos demais documentos, o último dia útil do mês seguinte. Cooperativas de sistema têm regra própria (item de 1º/7/2028).",
+   "alcance": "parcial",
+   "motivo_alcance": "só quem integra conglomerado prudencial (líder e demais integrantes)"
+  },
+  {
+   "tema": "Cooperativas",
+   "obrigacao": "Cooperativas de crédito de sistema passam a remeter balancetes e balanços individuais pela confederação ou banco cooperativo (sistema de três níveis) ou pela central (dois níveis), a partir da data-base de julho de 2028.",
+   "prazo": "2028-07-01",
+   "aplica_a": {
+    "tipos": [
+     "Cooperativa de Crédito"
+    ],
+    "segmentos": [],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "Res. CMN nº 5.317/2026 (arts. 2º-A e 9º-A da Res. CMN nº 4.911/2021)",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5317",
+   "confianca": "alta",
+   "nota": "Até a data-base de junho de 2028 as cooperativas de sistema seguem remetendo direto ao BCB.",
+   "alcance": "parcial",
+   "motivo_alcance": "só cooperativas filiadas a sistema de dois ou três níveis"
+  },
+  {
+   "tema": "COSIF/CADOC",
+   "obrigacao": "O Relatório do Conglomerado Prudencial da data-base de dezembro de 2027 (remessa em até 90 dias) passa a trazer provisões e contingências, benefícios a empregados, tributação e créditos fiscais, mudanças de políticas contábeis e de estimativas, retificação de erros e transações com partes relacionadas.",
+   "prazo": "2028-03-30",
+   "aplica_a": {
+    "tipos": [],
+    "segmentos": [
+     "S1",
+     "S2",
+     "S3"
+    ],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "Res. BCB nº 579/2026 (art. 16, § 3º, da Res. BCB nº 146/2021)",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=579",
+   "confianca": "alta",
+   "nota": "Esses cinco blocos seguem dispensados até a data-base de junho de 2027; os de carteiras, hedge, garantias prestadas, informações gerenciais e eventos subsequentes saíram do relatório. Líder de conglomerado do S4 e do S5 não elabora o relatório.",
+   "alcance": "parcial",
+   "motivo_alcance": "só a líder do conglomerado prudencial"
   }
  ]
 }
