@@ -1,0 +1,19 @@
+codigo/regulatorio.json
+  s_9520d7d2961fd4::t_6a3d9189697b81 3-4,582,602,871-1033,1036
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f920bc3b412dc601af11996f0d0f7bb3427e627c",
+  "prompts": {},
+  "sessions": {
+    "s_9520d7d2961fd4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "222ab8f3-3b15-49da-a9a1-77cb060e0920",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Vitor da Silva Ammari <vitor.ammari@matera.com>"
+    }
+  }
+}
