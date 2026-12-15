@@ -115,12 +115,18 @@ def chave(tipo, numero):
     return f"{tipo}|{numero}"
 
 
+# termos com "pagamento" que não são o tema pagamentos: o tipo de instituição ("instituições de
+# pagamento", citado em norma contábil ou prudencial) e o teste SPPJ ("pagamento de principal e juros")
+NAO_E_PAGAMENTOS = re.compile(r"instituic(?:ao|oes) de pagamento|pagamentos? de principal e juros")
+
+
 def classifica(ementa):
     """-> (produtos, interna). Produtos na ordem de PRODUTOS."""
     e = _sem_acento(ementa)
     if INTERNA.search(e):
         return [], True
-    return [p for p, rx in PRODUTOS if re.search(rx, e)], False
+    return [p for p, rx in PRODUTOS
+            if re.search(rx, NAO_E_PAGAMENTOS.sub(" ", e) if p == "Pagamentos" else e)], False
 
 
 def _publicada(row):

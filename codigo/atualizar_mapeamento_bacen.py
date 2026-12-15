@@ -2838,8 +2838,12 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
     pedidos = [n for n in eventos if n.get("Categoria") == "Novo pedido em análise"]
     spsav = [n for n in pedidos if SEGMENTO_SPSAV in (n.get("Detalhe") or "")]
     if spsav:
-        fato = (f"{len(spsav)} dos {len(pedidos)} novos pedidos de autorização são de prestadoras "
-                f"de serviços de ativos virtuais (SPSAV)")
+        k_sp, n_ped = len(spsav), len(pedidos)
+        fato = ("O único pedido novo de autorização é de prestadora" if n_ped == 1 else
+                f"Os {n_ped} pedidos novos de autorização são de prestadoras" if k_sp == n_ped else
+                f"{k_sp} dos {n_ped} pedidos novos de autorização "
+                f"{'é de prestadora' if k_sp == 1 else 'são de prestadoras'}")
+        fato += " de serviços de ativos virtuais (SPSAV)"
         if serie and len(serie) > 1:
             fato += (f"; na fila, elas foram de {serie[0]['Fila: ativos virtuais (SPSAV)']} "
                      f"({dt.date.fromisoformat(serie[0]['Execução']).strftime('%d/%m')}) para "
@@ -2849,9 +2853,10 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
         ligados = pedidos_com_nome_de_licenciada(spsav, estado)
         if ligados:
             grupos = sorted(set(ligados.values()))
-            fatos.append(f"{len(ligados)} desses pedidos de ativos virtuais levam o nome de "
-                         f"instituições que já têm licença no BCB ({', '.join(grupos)}) — mesmo "
-                         f"prefixo no nome; confirme o vínculo societário antes de citar")
+            fatos.append(f"{_qtd(len(ligados), 'desses pedidos de ativos virtuais leva', 'desses pedidos de ativos virtuais levam')} "
+                         f"o nome de {'instituição que já tem' if len(grupos) == 1 else 'instituições que já têm'} "
+                         f"licença no BCB ({', '.join(grupos)}) — mesmo prefixo no nome; confirme o vínculo "
+                         f"societário antes de citar")
     if fatos:
         L.append("TENDÊNCIA E PAUTA (fatos do período — confira no normativo antes de publicar)")
         for f in fatos:
@@ -2866,7 +2871,8 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
         if coops:
             sis = Counter((sistema_de(n.get("CNPJ raiz") or "", n.get("Item", ""))
                            if sistema_de else "") or "sem grande sistema" for n in coops)
-            L.append(f"  • {len(coops)} cooperativas deixaram de ser autorizadas: "
+            L.append(f"  • {_qtd(len(coops), 'cooperativa deixou', 'cooperativas deixaram')} de ser "
+                     f"{'autorizada' if len(coops) == 1 else 'autorizadas'}: "
                      + ", ".join(f"{v} {k}" for k, v in sis.most_common()))
         outras = [n for n in saidas if n not in coops]
         if outras:
@@ -2880,21 +2886,27 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
 
     contagem = Counter(n.get("Categoria") for n in eventos)
     fora = []
-    for cat, rotulo in (("Novo pedido em análise", "novos pedidos (no resumo, só os do ICP)"),
-                        ("Mudou de razão social", "trocas de razão social"),
-                        ("A confirmar: cadastro do BCB inconsistente", "registros a confirmar no cadastro do BCB"),
-                        ("Pedido saiu da análise sem autorização correspondente", "pedidos que saíram da fila sem autorização"),
-                        ("Saiu do Pix", "saídas do Pix"),
-                        ("Correção cadastral do BCB (mesmo trimestre)", "correções cadastrais do BCB"),
-                        ("Fonte com problema", "avisos de fonte (ver aba Leia-me)")):
+    for cat, um, varios in (
+            ("Novo pedido em análise", "novo pedido", "novos pedidos"),
+            ("Mudou de razão social", "troca de razão social", "trocas de razão social"),
+            ("A confirmar: cadastro do BCB inconsistente", "registro a confirmar no cadastro do BCB",
+             "registros a confirmar no cadastro do BCB"),
+            ("Pedido saiu da análise sem autorização correspondente", "pedido que saiu da fila sem autorização",
+             "pedidos que saíram da fila sem autorização"),
+            ("Saiu do Pix", "saída do Pix", "saídas do Pix"),
+            ("Correção cadastral do BCB (mesmo trimestre)", "correção cadastral do BCB", "correções cadastrais do BCB"),
+            ("Fonte com problema", "aviso de fonte", "avisos de fonte")):
         if contagem.get(cat):
-            fora.append(f"{contagem[cat]} {rotulo}")
+            extra = {"Novo pedido em análise": " (no resumo, só os do ICP)",
+                     "Fonte com problema": " (ver aba Leia-me)"}.get(cat, "")
+            fora.append(_qtd(contagem[cat], um, varios) + extra)
     if not eventos:
         L.append(f"Sem novidades {ref_txt}." if anterior else
                  "Primeira execução — o radar passa a comparar a partir da próxima.")
-    L.append(f"Na planilha: {len(eventos)} eventos no total, aba Novidades"
+    L.append(f"Na planilha: {_qtd(len(eventos), 'evento', 'eventos')} no total, aba Novidades"
              + (f" — inclui {'; '.join(fora)}" if fora else "") + ".")
-    L.append("Fonte: dados abertos do Banco Central do Brasil.")
+    L.append("Fonte: dados abertos do Banco Central do Brasil"
+             + ("; clientes e negociações: Salesforce." if situacao_crm else "."))
     caminho.write_text("\n".join(L) + "\n", encoding="utf-8")
 
 

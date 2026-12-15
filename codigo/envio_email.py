@@ -22,6 +22,7 @@ from email.utils import formataddr, make_msgid
 from pathlib import Path
 
 import funil_radar
+import gatilhos
 import memoria_email
 
 SERVICO_KEYRING = "matera-clipping-ses"   # a senha que o configurar-ses do clipping guardou
@@ -177,13 +178,17 @@ def _e(x):
     return html.escape(str(x if x is not None else ""))
 
 
-def _tabela_contas(contas, data_ref):
+def nome_da_conta(c):
+    """O mesmo nome curto do resumo e das aberturas: 'Banco do Estado de Sergipe', não a razão
+    social em maiúsculas."""
+    return gatilhos._curto(str(c.get("Conta") or ""))[:55]
+
+
+def _contas_em_blocos(contas, data_ref):
+    """Uma conta por bloco, campos um embaixo do outro: cabe na tela do celular (a tabela de 5
+    colunas ficava mais larga que a tela e cortava 'Por que agora' e a abertura)."""
     if not contas:
         return f"<p style='color:{CINZA}'>Nenhuma conta com sinal recente e pontuação mínima.</p>"
-    cel = f"padding:8px 10px;border-bottom:1px solid #e3e5ee;vertical-align:top;font-size:13px"
-    cab = "".join(f"<th style='{cel};text-align:left;color:{ROXO};font-size:11px;"
-                  f"text-transform:uppercase'>{t}</th>"
-                  for t in ("#", "Conta", "Produto", "Por que agora", "Abertura sugerida"))
     corpo = []
     com_plano = any(memoria_email.COL_CONTA in c for c in contas)
     for i, c in enumerate(contas, 1):
@@ -194,18 +199,23 @@ def _tabela_contas(contas, data_ref):
             novo = data_ref and data_ref in str(c.get("Por que agora") or "")
         estrela = f"<span style='color:{ROXO}'>★ </span>" if novo else ""
         semana = re.search(r"(\d+)ª semana", rotulo) if com_plano else None
-        tag = (f"<br><span style='color:{CINZA};font-size:11px'>{semana.group(1)}ª semana no "
-               f"e-mail</span>" if semana else "")
+        tag = (f" <span style='color:{CINZA};font-size:11px'>({semana.group(1)}ª semana no "
+               f"e-mail)</span>" if semana else "")
+        abertura = c.get("Abertura sugerida") or c.get("Gancho de abordagem")
         corpo.append(
-            f"<tr><td style='{cel};color:{CINZA}'>{i}</td>"
-            f"<td style='{cel}'>{estrela}<b>{_e(c.get('Conta'))}</b><br>"
-            f"<span style='color:{CINZA};font-size:12px'>{_e(c.get('Tipo'))} · {_e(c.get('UF') or '-')}</span>{tag}</td>"
-            f"<td style='{cel};white-space:nowrap'><b>{_e(c.get('Produto sugerido'))}</b><br>"
-            f"<span style='color:{CINZA};font-size:12px'>{_e(c.get('Pontuação'))} pontos</span></td>"
-            f"<td style='{cel}'>{_e(c.get('Por que agora'))}</td>"
-            f"<td style='{cel}'>{_e(c.get('Abertura sugerida') or c.get('Gancho de abordagem'))}</td></tr>")
-    return (f"<table role='presentation' cellspacing='0' cellpadding='0' width='100%' "
-            f"style='border-collapse:collapse'><tr>{cab}</tr>{''.join(corpo)}</table>"
+            f"<div style='padding:12px 0;border-bottom:1px solid #e3e5ee'>"
+            f"<div style='font-size:14px;line-height:1.4'><span style='color:{CINZA}'>{i}.</span> "
+            f"{estrela}<b>{_e(nome_da_conta(c))}</b>{tag}</div>"
+            f"<div style='color:{CINZA};font-size:12px;margin-top:2px'>{_e(c.get('Tipo'))} · "
+            f"{_e(c.get('UF') or '-')}</div>"
+            f"<div style='font-size:13px;margin-top:6px'><b style='color:{ROXO}'>{_e(c.get('Produto sugerido'))}"
+            f"</b> <span style='color:{CINZA}'>· {_e(c.get('Pontuação'))} pontos</span></div>"
+            f"<div style='font-size:13px;margin-top:4px;line-height:1.4'><span style='color:{CINZA}'>Por que "
+            f"agora:</span> {_e(c.get('Por que agora'))}</div>"
+            + (f"<div style='font-size:13px;margin-top:6px;padding:8px 10px;background:{FUNDO};"
+               f"border-left:3px solid {ROXO};line-height:1.4'>{_e(abertura)}</div>" if abertura else "")
+            + "</div>")
+    return (f"<div>{''.join(corpo)}</div>"
             f"<p style='color:{CINZA};font-size:12px'>★ = sinal novo desde "
             f"{'o último e-mail' if com_plano else 'a última execução'}. "
             f"Pontuação é heurística de marketing, não dado do BCB — o porquê de cada conta "
@@ -228,7 +238,7 @@ def _lista_normas(normas):
 
 
 def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False, tem_dashboard=False,
-                normas=None):
+                normas=None, responder=False):
     """O resumo de 2 minutos (novidades-<data>.txt) em HTML de e-mail. As Contas da semana
     vêm da PLANILHA (mesma fonte do resumo), como tabela; o resto vem do texto."""
     linhas = texto.splitlines()
@@ -259,7 +269,7 @@ def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False, tem_d
             partes.append(f"<h2 style='{h2}'>Contas da semana — por onde começar</h2>")
             vis = contas_do_email(contas)
             if vis or not contas:
-                partes.append(_tabela_contas(vis, data_ref))
+                partes.append(_contas_em_blocos(vis, data_ref))
             else:                       # todas já foram 2 vezes ao e-mail sem sinal novo
                 frase = cab.split(" — ", 1)[-1]
                 partes.append(f"<p style='margin:4px 0;font-size:13px'>"
@@ -304,6 +314,7 @@ def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False, tem_d
         fecha_lista()
     logo = (f"<img src='cid:logo' alt='Matera' height='22' style='display:block;margin-bottom:10px'>"
             if tem_logo else "")
+    salesforce = any(b[0].startswith(("CLIENTES E NEGOCIAÇÕES", "O RADAR NO FUNIL")) for b in blocos)
     return (
         f"<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'>"
         f"<meta name='viewport' content='width=device-width,initial-scale=1'></head>"
@@ -317,9 +328,10 @@ def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False, tem_d
         f"<div style='color:#e6e0ff;font-size:13px;margin-top:4px'>{_e(titulo.replace('RADAR BACEN — ', ''))}</div>"
         f"</td></tr><tr><td style='padding:18px 24px 24px'>{''.join(partes)}"
         f"<p style='color:{CINZA};font-size:11px;margin-top:24px;border-top:1px solid #e3e5ee;padding-top:10px'>"
-        f"Enviado automaticamente pelo Radar BACEN · dados abertos do Banco Central do Brasil · "
-        f"uso interno Matera. "
-        f"{'Planilha completa e dashboard em anexo (abra o .html no navegador).' if tem_dashboard else 'Planilha completa em anexo.'}</p>"
+        f"Enviado automaticamente pelo Radar BACEN · dados abertos do Banco Central do Brasil"
+        f"{' e, na parte de clientes e negociações, Salesforce' if salesforce else ''} · uso interno Matera. "
+        f"{'Planilha completa e dashboard em anexo (abra o .html no navegador).' if tem_dashboard else 'Planilha completa em anexo.'}"
+        f"{' Dúvidas ou sugestões: é só responder este e-mail.' if responder else ''}</p>"
         f"</td></tr></table></td></tr></table></body></html>")
 
 
@@ -423,12 +435,13 @@ def envia_radar(base, conta_ses_txt, *, so_operador=False, motivo="", teste=Fals
         aviso = ""
     logo = base / "assets" / "logo_white.png"
     dashboard = dashboard_da_execucao(base, data_iso)
+    responder = [] if (so_operador or teste) else lista["Operador"]
     corpo = html_resumo(texto, contas, data_ref=data_br[:5], aviso_topo=aviso,
-                        tem_logo=logo.exists(), tem_dashboard=bool(dashboard), normas=normas_aba)
+                        tem_logo=logo.exists(), tem_dashboard=bool(dashboard), normas=normas_aba,
+                        responder=bool(responder))
     conta = le_conta(conta_ses_txt)
     remetente = (conta or {}).get("remetente") or "radar@invalido"
     anexos = [xlsx] + ([(dashboard, f"dashboard-bacen-{data_iso}.html")] if dashboard else [])
-    responder = [] if (so_operador or teste) else lista["Operador"]
     msg = monta_mensagem(assunto, corpo, (aviso + "\n\n" if aviso else "") + texto, remetente, dest,
                          anexos=anexos, logo=logo if logo.exists() else None, responder_para=responder)
     destino = ", ".join(e for c in dest.values() for _, e in c)

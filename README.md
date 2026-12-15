@@ -130,10 +130,12 @@ o calendário continua curado à mão; confira na norma antes de levar a data pa
 
 Mesma estrutura do clipping: remetente `clipping@matera.com` pelo Amazon SES, com a conta
 do clipping (`ses_conta.txt` dele e a senha no Cofre de Credenciais do Windows — nada de
-credencial no radar). O e-mail leva o resumo de 2 minutos no corpo, as Contas da semana em
-tabela e, anexados, a planilha e o **dashboard** (`dashboard-bacen-<data>.html`, página
-estática sem script: quem recebe abre no navegador). O dashboard só vai junto se for da
-mesma execução da planilha.
+credencial no radar). O e-mail leva o resumo de 2 minutos no corpo, as Contas da semana uma
+por bloco (nome curto, produto, por que agora e abertura — legível no celular; até 15/12/2026
+era uma tabela de 5 colunas que não cabia na tela) e, anexados, a planilha e o **dashboard**
+(`dashboard-bacen-<data>.html`, página estática sem script: quem recebe abre no navegador). O
+dashboard só vai junto se for da mesma execução da planilha. O rodapé cita as fontes (BCB e,
+quando há a seção de clientes, Salesforce) e convida a responder — a resposta vai ao Operador.
 
 **O e-mail mostra o que mudou desde o último e-mail ao time** (desde 14/12/2026 — no
 piloto, 9 das 10 contas se repetiam de uma semana para a outra). A planilha continua com o

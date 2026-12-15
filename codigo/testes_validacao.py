@@ -733,11 +733,16 @@ def main():
                             f"'{_ger._curto(str(c['Conta']))} {c['Produto sugerido']} {c['Pontuação']}'")
         # tendência e consolidação: números de volta à aba Novidades
         pedidos_n = [n for n in eventos_aba if n["Categoria"] == "Novo pedido em análise"]
-        m = _re2.search(r"(\d+) dos (\d+) novos pedidos", corpo)
-        if m and (int(m.group(1)), int(m.group(2))) != (
-                sum(1 for n in pedidos_n if spsav in str(n["Detalhe"] or "")), len(pedidos_n)):
-            err2.append(f"tendência '{m.group(0)}' não bate com a aba Novidades")
-        m = _re2.search(r"(\d+) cooperativas deixaram de ser autorizadas", corpo)
+        k_sp = sum(1 for n in pedidos_n if spsav in str(n["Detalhe"] or ""))
+        m = _re2.search(r"O único pedido novo de autorização é de prestadora|Os (\d+) pedidos novos de "
+                        r"autorização são de prestadoras|(\d+) dos (\d+) pedidos novos de autorização "
+                        r"(?:é de prestadora|são de prestadoras)", corpo)
+        lido = None if not m else ((1, 1) if m.group(0).startswith("O único") else
+                                   (int(m.group(1)), int(m.group(1))) if m.group(1) else
+                                   (int(m.group(2)), int(m.group(3))))
+        if lido != ((k_sp, len(pedidos_n)) if k_sp else None):
+            err2.append(f"tendência: resumo {lido}, aba {(k_sp, len(pedidos_n))}")
+        m = _re2.search(r"(\d+) cooperativas? (?:deixaram|deixou) de ser autorizadas?", corpo)
         coops_saida = sum(1 for n in eventos_aba if n["Categoria"] == "Deixou de ser autorizada"
                           and "COOPERATIVA" in _nn(str(n["Item"])))
         if (m and int(m.group(1)) != coops_saida) or (coops_saida and not m):
@@ -888,6 +893,16 @@ def main():
           f"({prop * 100:.1f}%, limite 20%)", prop <= 0.20,
           f"{len(nc_todos)} de {len(seg_of_todos)} nomes não cruzaram — o cruzamento por "
           f"nome pode ter degradado (mudança de layout ou de grafia no site do BCB)")
+
+    # F11 — o resumo vai para o time: nada de "1 dias", "1 novos pedidos", "1 dos 1"
+    txts_11 = sorted((PASTA / "relatorios").glob("novidades-*.txt"))
+    corpo_11 = txts_11[-1].read_text(encoding="utf-8") if txts_11 else ""
+    import re as _re11
+    errados_11 = _re11.findall(
+        r"(?<![\d.,+])1 (?:dias|contas|eventos|pedidos|novos|novas|normas|prazos|cooperativas|instituições"
+        r"|trocas|saídas|registros|correções|avisos|virar|viraram|estavam)\b|\b1 dos 1\b|\+1 novos\b", corpo_11)
+    teste("F11 resumo sem plural errado ('1 dias', '1 novos pedidos', '1 dos 1')",
+          bool(corpo_11) and not errados_11, str(errados_11[:5]) or "resumo não encontrado")
 
     # ================= G. PRIORIZAÇÃO E MÓDULOS NOVOS =================
     print("--- G. Pontuação, contas da semana, série histórica e módulos novos")
@@ -1795,6 +1810,45 @@ def main():
     teste(f"I8 respostas do time vão para o Operador ({len(ops_i8)} operador(es)), nunca para o remetente",
           not err and bool(ops_i8), str(err[:3]) or "sem Operador em destinatarios.xlsx")
 
+    # I9 — corpo HTML do e-mail: cada conta em bloco (cabe no celular), com o nome curto do resumo,
+    #      o produto, o porquê e a abertura da aba, na ordem da aba; rodapé com as fontes certas
+    import html as _h9
+    err = []
+    xl9 = sorted((PASTA / "relatorios").glob("mapeamento-bacen-*.xlsx"))
+    tx9 = sorted((PASTA / "relatorios").glob("novidades-*.txt"))
+    if xl9 and tx9:
+        contas_9 = _ee.le_contas(xl9[-1])
+        texto_9 = tx9[-1].read_text(encoding="utf-8")
+        corpo_9 = _ee.html_resumo(texto_9, contas_9, data_ref=xl9[-1].stem[-5:][3:] + "/" + xl9[-1].stem[-5:][:2],
+                                  responder=True)
+        if "<th" in corpo_9 or "white-space:nowrap" in corpo_9:
+            err.append("tabela larga de contas voltou (não cabe no celular)")
+        pos_9 = -1
+        for c in _ee.contas_do_email(contas_9):
+            nome_9 = _h9.escape(_ger._curto(str(c["Conta"])))
+            i9 = corpo_9.find(f"<b>{nome_9}</b>")
+            if i9 < 0:
+                err.append(f"conta sem o nome curto no e-mail: {nome_9}")
+                continue
+            if i9 < pos_9:
+                err.append(f"conta fora da ordem da aba: {nome_9}")
+            pos_9 = i9
+            for campo in ("Produto sugerido", "Por que agora", "Abertura sugerida"):
+                if c.get(campo) and _h9.escape(str(c[campo])) not in corpo_9:
+                    err.append(f"{nome_9}: '{campo}' da aba não está no e-mail")
+        rod_9 = corpo_9[corpo_9.rfind("Enviado automaticamente"):]
+        tem_sf = "CLIENTES E NEGOCIAÇÕES" in texto_9 or "O RADAR NO FUNIL" in texto_9
+        if ("Salesforce" in rod_9) != tem_sf:
+            err.append("rodapé não diz as fontes certas (Salesforce)")
+        if "responder este e-mail" not in rod_9:
+            err.append("rodapé sem o convite a responder")
+        if "responder este e-mail" in _ee.html_resumo(texto_9, contas_9):
+            err.append("convite a responder sem 'responder para'")
+    else:
+        err.append("planilha/resumo não encontrados")
+    teste("I9 corpo do e-mail: contas em blocos com nome curto, produto, porquê e abertura da aba; rodapé com as fontes",
+          not err, str(err[:3]))
+
     # ================= J. NORMAS NOVAS DO BCB =================
     print("--- J. Normas novas do BCB (busca de normas ao vivo)")
     import normas_bcb as _nb
@@ -1896,7 +1950,11 @@ def main():
              ("Altera o Regulamento do Programa de Assistência à Saúde dos Servidores do Banco Central do Brasil.",
               set(), True),
              ("Dispõe sobre os critérios gerais para elaboração e remessa de documentos contábeis", {"RegTech"}, False),
-             ("Autoriza a utilização de Conta de Liquidação no Proagro.", set(), False)]
+             ("Autoriza a utilização de Conta de Liquidação no Proagro.", set(), False),
+             # "instituições de pagamento" e "pagamento de principal e juros" não são o tema pagamentos
+             ("Dispõe sobre os critérios contábeis aplicáveis a instrumentos financeiros pelas instituições "
+              "de pagamento e sobre fluxos de caixa como somente pagamento de principal e juros", {"RegTech"}, False),
+             ("Dispõe sobre arranjos de pagamento e instituições de pagamento", {"Pagamentos"}, False)]
     for ementa, esperado, interna in casos:
         p, i = _nb.classifica(ementa)
         if set(p) != esperado or i != interna:

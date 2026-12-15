@@ -140,8 +140,11 @@ def _adultera(rodada, xlsx, txt):
         dash.write_text(re.sub(r'(<meta name="radar-data" content=")[\d-]+', r"\g<1>2000-01-01",
                                dash.read_text(encoding="utf-8"), count=1), encoding="utf-8")
         plano = txt.with_suffix(".json")
-        plano.write_text(re.sub(r'"base": "[\d-]+"', '"base": "2000-01-01"',
-                                plano.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+        bruto_plano = plano.read_text(encoding="utf-8")       # base de verdade ou null (1ª edição)
+        adulterado = re.sub(r'"base": (?:"[\d-]+"|null)', '"base": "2000-01-01"', bruto_plano, count=1)
+        if adulterado == bruto_plano:
+            raise RuntimeError("a adulteração da base do plano não se aplicou (formato mudou?)")
+        plano.write_text(adulterado, encoding="utf-8")
         alvos = [("I2", "conta com rótulo do e-mail trocado"), ("I4", "prazo de 60 dias sumiu do resumo"),
                  ("I6", "dashboard de outra execução"), ("I1", "memória com outra base")]
     elif rodada == 7:                          # memória do e-mail: gatilhos e Novidades
