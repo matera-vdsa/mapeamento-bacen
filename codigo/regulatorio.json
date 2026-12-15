@@ -1,7 +1,7 @@
 {
  "_leia": "Mantido à mão. Cada item precisa de norma e URL oficial (https); sem isso o radar o ignora. Prazo vencido sai sozinho. 'alcance': total = todo o recorte; parcial = só parte dele (motivo_alcance). Revise a cada trimestre e atualize 'revisado_em'.",
- "revisado_em": "2026-12-04",
- "fonte_da_revisao": "Pesquisa em bcb.gov.br (normativos), planalto.gov.br e gov.br/receitafederal em 04/12/2026; amostra conferida no texto oficial: Res. BCB 587/2026, Res. Conjunta 16/2025, Res. CMN 5.194/2024, Res. BCB 436/2024, Res. CMN 5.296/2026.",
+ "revisado_em": "2026-12-15",
+ "fonte_da_revisao": "Pesquisa em bcb.gov.br (normativos), planalto.gov.br e gov.br/receitafederal em 04/12/2026; amostra conferida no texto oficial: Res. BCB 587/2026, Res. Conjunta 16/2025, Res. CMN 5.194/2024, Res. BCB 436/2024, Res. CMN 5.296/2026. Revisão de 15/12/2026 com as normas novas do BCB listadas pelo radar, todas lidas no texto oficial: Res. BCB 614 (LCRS), 615 (DLO), 616 (RWADRC/RWASENS) e IN BCB 792 (doc. 2061) e 793 (doc. 6209); a Res. BCB 617 (boleto de cobrança dinâmico) não tem data fixa e ficou de fora.",
  "tipos_regulados_bcb": {
   "tipos": [
    "Instituição de Pagamento",
@@ -579,7 +579,7 @@
    "norma": "Res. CMN nº 5.296/2026 (art. 6º)",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5296",
    "confianca": "alta",
-   "nota": "Para o Tipo 3 do S2 vale a Res. BCB nº 560/2026.",
+   "nota": "Para o Tipo 3 do S2 vale a Res. BCB nº 560/2026. A Res. BCB nº 614/2026 também ajusta a metodologia do LCR (Circular nº 3.749/2015) a partir de 1º/7/2027.",
    "alcance": "parcial",
    "motivo_alcance": "apuração no nível do conglomerado prudencial; LCRS só para quem capta depósitos ou emite títulos"
   },
@@ -599,7 +599,7 @@
    "norma": "Res. CMN nº 5.296/2026, alterada pela 5.348/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5348",
    "confianca": "alta",
-   "nota": "Quem não tem essas captações pode ser dispensado do mínimo, mediante comunicação ao BCB (a apuração continua). Para o Tipo 3 vale a Res. BCB nº 607/2026.",
+   "nota": "Quem não tem essas captações pode ser dispensado do mínimo, mediante comunicação ao BCB (a apuração continua). Para o Tipo 3 vale a Res. BCB nº 607/2026. Metodologia de cálculo do LCRS na Res. BCB nº 614/2026 (vigência 1º/7/2027); as informações da apuração diária ficam à disposição do BCB por cinco anos.",
    "alcance": "parcial",
    "motivo_alcance": "apuração no nível do conglomerado prudencial; LCRS só para quem capta depósitos ou emite títulos"
   },
@@ -868,6 +868,169 @@
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20Conjunta&numero=14",
    "confianca": "alta",
    "alcance": "total"
+  },
+  {
+   "tema": "Prudencial",
+   "obrigacao": "S1 a S3 passam a remeter ao BCB, todo mês, as informações do RWADRC (risco de crédito da carteira de negociação) e do RWASENS (sensibilidades do risco de mercado), a partir da data-base de janeiro de 2027, com diretor responsável designado.",
+   "prazo": "2027-01-01",
+   "aplica_a": {
+    "tipos": [],
+    "segmentos": [
+     "S1",
+     "S2",
+     "S3"
+    ],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "Res. BCB nº 616/2026",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=616",
+   "confianca": "alta",
+   "nota": "Forma e prazo de remessa ainda serão definidos pelo BCB (art. 6º). Dados e documentação guardados por cinco anos.",
+   "alcance": "parcial",
+   "motivo_alcance": "remessa pela líder do conglomerado prudencial; cooperativas de sistema pela central/confederação"
+  },
+  {
+   "tema": "Prudencial",
+   "obrigacao": "Último dia para remeter as informações do RWADRC e do RWASENS das datas-base de janeiro a junho de 2027.",
+   "prazo": "2027-07-30",
+   "aplica_a": {
+    "tipos": [],
+    "segmentos": [
+     "S1",
+     "S2",
+     "S3"
+    ],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "Res. BCB nº 616/2026 (art. 2º, § 3º)",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=616",
+   "confianca": "alta",
+   "alcance": "parcial",
+   "motivo_alcance": "remessa pela líder do conglomerado prudencial; cooperativas de sistema pela central/confederação"
+  },
+  {
+   "tema": "COSIF/CADOC",
+   "obrigacao": "Primeira remessa do Documento 2061 (DLO — limites operacionais) no leiaute novo: data-base de janeiro de 2027, até 5/3/2027 (contas novas do RWAMPAD, fim do detalhamento do RWAMINT).",
+   "prazo": "2027-03-05",
+   "aplica_a": {
+    "tipos": [],
+    "segmentos": [
+     "S1",
+     "S2",
+     "S3",
+     "S4"
+    ],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "IN BCB nº 792/2026 (prazo de remessa na IN BCB nº 81/2021)",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=792",
+   "confianca": "alta",
+   "nota": "O DLO vence todo mês no dia 5 do segundo mês após a data-base. A partir da data-base de janeiro de 2027 as prestadoras de serviços de ativos virtuais também remetem (Res. BCB nº 615/2026).",
+   "alcance": "parcial",
+   "motivo_alcance": "dispensados: S5, Tipo 2 da Res. BCB 436/2024 e administradoras de consórcio (Res. BCB 69/2021, art. 7º); conglomerado remete pela líder"
+  },
+  {
+   "tema": "Cooperativas",
+   "obrigacao": "Cooperativas de crédito passam a informar no DLO o saldo dos recursos captados de municípios: primeira data-base março de 2027, remessa até 5/5/2027.",
+   "prazo": "2027-05-05",
+   "aplica_a": {
+    "tipos": [
+     "Cooperativa de Crédito"
+    ],
+    "segmentos": [
+     "S1",
+     "S2",
+     "S3",
+     "S4"
+    ],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "Res. BCB nº 615/2026 (altera a Res. BCB nº 69/2021)",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=615",
+   "confianca": "alta",
+   "nota": "A partir da mesma data-base entram no DLO o MATPF das associadas ao FGC e o limite por credor e devedor nas operações intermediadas por SEP. Cooperativas do S5 seguem dispensadas.",
+   "alcance": "parcial",
+   "motivo_alcance": "só quem capta recursos de municípios"
+  },
+  {
+   "tema": "Prudencial",
+   "obrigacao": "Instituições de pagamento de conglomerado Tipo 1 do S1/S2 ou Tipo 3 do S2 deixam de ser dispensadas do DLO completo: primeira data-base abril de 2027, remessa até 5/6/2027.",
+   "prazo": "2027-06-05",
+   "aplica_a": {
+    "tipos": [
+     "Instituição de Pagamento"
+    ],
+    "segmentos": [
+     "S1",
+     "S2"
+    ],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "Res. BCB nº 615/2026 (altera a Res. BCB nº 69/2021)",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=615",
+   "confianca": "alta",
+   "alcance": "parcial",
+   "motivo_alcance": "só IP de conglomerado Tipo 1 do S1/S2 ou Tipo 3 do S2"
+  },
+  {
+   "tema": "Pagamentos de varejo",
+   "obrigacao": "Documento 6209 (pagamentos de varejo e canais de atendimento) no leiaute V2.0.8 — novo canal 99 (outros), 05 = agências/postos físicos — já para os dados do 1º trimestre de 2027.",
+   "prazo": "2027-04-01",
+   "aplica_a": {
+    "tipos": [
+     "Banco Múltiplo",
+     "Banco Múltiplo Cooperativo",
+     "Banco Comercial",
+     "Banco Comercial Estrangeiro - Filial no país",
+     "Caixa Econômica Federal",
+     "Sociedade de Crédito, Financiamento e Investimento",
+     "Sociedade de Crédito Direto",
+     "Sociedade de Crédito ao Microempreendedor",
+     "Sociedade de Empréstimo entre Pessoas",
+     "Instituição de Pagamento"
+    ],
+    "segmentos": [],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "IN BCB nº 793/2026",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=793",
+   "confianca": "alta",
+   "nota": "Vigência em 4/1/2027. Leiaute em bcb.gov.br/estabilidadefinanceira/leiautedocumentoscrd.",
+   "alcance": "parcial",
+   "motivo_alcance": "quem remete o documento 6209 (IN BCB 335/2022)"
+  },
+  {
+   "tema": "Pagamentos de varejo",
+   "obrigacao": "Último dia para retificar no leiaute novo o Documento 6209 de todos os trimestres desde o 1º de 2023.",
+   "prazo": "2027-07-30",
+   "aplica_a": {
+    "tipos": [
+     "Banco Múltiplo",
+     "Banco Múltiplo Cooperativo",
+     "Banco Comercial",
+     "Banco Comercial Estrangeiro - Filial no país",
+     "Caixa Econômica Federal",
+     "Sociedade de Crédito, Financiamento e Investimento",
+     "Sociedade de Crédito Direto",
+     "Sociedade de Crédito ao Microempreendedor",
+     "Sociedade de Empréstimo entre Pessoas",
+     "Instituição de Pagamento"
+    ],
+    "segmentos": [],
+    "condicao": "nenhuma"
+   },
+   "produto_matera": "RegTech",
+   "norma": "IN BCB nº 793/2026 (art. 3º)",
+   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=793",
+   "confianca": "alta",
+   "alcance": "parcial",
+   "motivo_alcance": "quem remete o documento 6209 (IN BCB 335/2022)"
   }
  ]
 }
