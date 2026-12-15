@@ -324,10 +324,13 @@ def html_resumo(texto, contas, data_ref="", aviso_topo="", tem_logo=False, tem_d
 
 
 # ---------------------------------------------------------------------------- mensagem e envio
-def monta_mensagem(assunto, corpo_html, corpo_texto, remetente, destinatarios, anexos=(), logo=None):
+def monta_mensagem(assunto, corpo_html, corpo_texto, remetente, destinatarios, anexos=(), logo=None,
+                   responder_para=()):
     msg = EmailMessage()
     msg["Subject"] = assunto
     msg["From"] = formataddr((NOME_REMETENTE, remetente))
+    if responder_para:            # resposta do time vai para quem cuida do radar, não para o remetente
+        msg["Reply-To"] = ", ".join(formataddr((n, e)) for n, e in responder_para)
     msg["Message-ID"] = make_msgid(domain=remetente.split("@")[-1])
     for campo, cabecalho in (("Para", "To"), ("Cc", "Cc"), ("Cco", "Bcc")):
         if destinatarios.get(campo):
@@ -425,13 +428,15 @@ def envia_radar(base, conta_ses_txt, *, so_operador=False, motivo="", teste=Fals
     conta = le_conta(conta_ses_txt)
     remetente = (conta or {}).get("remetente") or "radar@invalido"
     anexos = [xlsx] + ([(dashboard, f"dashboard-bacen-{data_iso}.html")] if dashboard else [])
+    responder = [] if (so_operador or teste) else lista["Operador"]
     msg = monta_mensagem(assunto, corpo, (aviso + "\n\n" if aviso else "") + texto, remetente, dest,
-                         anexos=anexos, logo=logo if logo.exists() else None)
+                         anexos=anexos, logo=logo if logo.exists() else None, responder_para=responder)
     destino = ", ".join(e for c in dest.values() for _, e in c)
     nomes_anexos = ", ".join(a[1] if isinstance(a, tuple) else Path(a).name for a in anexos)
     if simular:
         return True, (f"SIMULAÇÃO — '{assunto}' para {destino} ({len(msg.as_bytes()) / 1e6:.1f} MB; "
-                      f"anexos: {nomes_anexos})")
+                      f"anexos: {nomes_anexos}"
+                      + (f"; respostas para: {', '.join(e for _, e in responder)}" if responder else "") + ")")
     ok, info = envia(msg, conta_ses_txt)
     if ok and not (so_operador or teste):
         # só o e-mail que foi para a LISTA vira a base do próximo "o que mudou" — e só se o

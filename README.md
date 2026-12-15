@@ -151,10 +151,15 @@ estoque completo; o critério de cada linha fica numa coluna própria:
   entram no e-mail seguinte — coluna "Detectado em".
 - A memória fica em `historico/ultimo-envio.json` e só muda quando o e-mail vai para a
   **lista** (teste, simulação e semana só do Operador não contam). Apagar o arquivo faz o
-  próximo e-mail sair completo, como na primeira vez.
+  próximo e-mail sair completo, como na primeira vez. Foi o que se fez na passagem do piloto
+  para o time (15/12/2026): a memória e o funil do piloto ficaram guardados em
+  `historico\ultimo-envio-piloto.json` e `historico\radar-no-funil-piloto.json`, e o funil
+  recomeça no primeiro e-mail do time.
 
 - **Destinatários**: `destinatarios.xlsx` na raiz (fora do git), colunas Nome | E-mail |
-  Campo, com Campo = Para, Cc, Cco ou **Operador**. O Operador recebe os avisos e o teste.
+  Campo, com Campo = Para, Cc, Cco ou **Operador**. O Operador recebe os avisos e o teste, e
+  é o "responder para" do e-mail do time: quem responde fala com o Operador, não com a
+  caixa do remetente (clipping@).
 - **Semana com problema** (alguma fonte do BCB com falha ou pontuação suspensa): vai **só
   para o Operador**, com o motivo. Para mandar ao time depois de conferir: `--enviar`.
 - **Execução que falha**: o Operador recebe um alerta por e-mail; nada vai ao time.

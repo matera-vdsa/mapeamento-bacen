@@ -1,7 +1,7 @@
 {
  "_leia": "Mantido à mão. Cada item precisa de norma e URL oficial (https); sem isso o radar o ignora. Prazo vencido sai sozinho. 'alcance': total = todo o recorte; parcial = só parte dele (motivo_alcance). Revise a cada trimestre e atualize 'revisado_em'.",
  "revisado_em": "2026-12-15",
- "fonte_da_revisao": "Pesquisa em bcb.gov.br (normativos), planalto.gov.br e gov.br/receitafederal em 04/12/2026; amostra conferida no texto oficial: Res. BCB 587/2026, Res. Conjunta 16/2025, Res. CMN 5.194/2024, Res. BCB 436/2024, Res. CMN 5.296/2026. Revisão de 15/12/2026 com as normas novas do BCB listadas pelo radar, todas lidas no texto oficial: Res. BCB 614 (LCRS), 615 (DLO), 616 (RWADRC/RWASENS) e IN BCB 792 (doc. 2061) e 793 (doc. 6209); a Res. BCB 617 (boleto de cobrança dinâmico) não tem data fixa e ficou de fora. Na mesma data, lidas no texto oficial as quatro normas que a aba Prazos sugeridos apontou fora do calendário: Res. Conjunta 22 (negociação de direitos creditórios), Res. CMN 5.345 e Res. BCB 611 (Estatística Fiscal – Rubricas Contábeis Selecionadas) e Res. BCB 618 (a Res. CMN 5.346 para as instituições do Cosif da Res. BCB 92); âmbitos conferidos nas Res. CMN 4.911 e 4.966 e Res. BCB 92, 146 e 352. Ficaram de fora as datas sem obrigação nova: a vigência em 1º/1/2027 dos demais dispositivos da Res. BCB 618 e as faculdades (redefinir hedge, demonstrações em Cosif até 2028). Incluídas a pedido a Res. BCB 579 e o par dela para as IFs, a Res. CMN 5.317 (ambas de 25/6/2026): remessa dos documentos contábeis individuais pela líder do conglomerado a partir de 1º/1/2028 e pelos sistemas cooperativos a partir da data-base de julho de 2028, e os cinco blocos que voltam ao Relatório do Conglomerado Prudencial na data-base de dezembro de 2027.",
+ "fonte_da_revisao": "Pesquisa em bcb.gov.br (normativos), planalto.gov.br e gov.br/receitafederal em 04/12/2026; amostra conferida no texto oficial: Res. BCB 587/2026, Res. Conjunta 16/2025, Res. CMN 5.194/2024, Res. BCB 436/2024, Res. CMN 5.296/2026. Revisão de 15/12/2026 com as normas novas do BCB listadas pelo radar, todas lidas no texto oficial: Res. BCB 614 (LCRS), 615 (DLO), 616 (RWADRC/RWASENS) e IN BCB 792 (doc. 2061) e 793 (doc. 6209); a Res. BCB 617 (boleto de cobrança dinâmico) não tem data fixa e ficou de fora. Na mesma data, lidas no texto oficial as quatro normas que a aba Prazos sugeridos apontou fora do calendário: Res. Conjunta 22 (negociação de direitos creditórios), Res. CMN 5.345 e Res. BCB 611 (Estatística Fiscal – Rubricas Contábeis Selecionadas) e Res. BCB 618 (a Res. CMN 5.346 para as instituições do Cosif da Res. BCB 92); âmbitos conferidos nas Res. CMN 4.911 e 4.966 e Res. BCB 92, 146 e 352. Ficaram de fora as datas sem obrigação nova: a vigência em 1º/1/2027 dos demais dispositivos da Res. BCB 618 e as faculdades (redefinir hedge, demonstrações em Cosif até 2028). Incluídas a pedido a Res. BCB 579 e o par dela para as IFs, a Res. CMN 5.317 (ambas de 25/6/2026): remessa dos documentos contábeis individuais pela líder do conglomerado a partir de 1º/1/2028 e pelos sistemas cooperativos a partir da data-base de julho de 2028, e os cinco blocos que voltam ao Relatório do Conglomerado Prudencial na data-base de dezembro de 2027. Revisão completa no mesmo dia, antes do primeiro e-mail ao time: os 48 prazos, as 20 mudanças por segmento e o texto dos tipos regulados conferidos um a um no texto oficial (normas do CMN anteriores a 2020 pelo PDF consolidado); 35 ajustes de texto, alcance, tipos e notas, nenhuma data de prazo alterada.",
  "tipos_regulados_bcb": {
   "tipos": [
    "Instituição de Pagamento",
@@ -10,8 +10,8 @@
    "Sociedade Corretora de Câmbio",
    "Administradora de Consórcio"
   ],
-  "texto": "instituição regulada pelo BCB: segue a segmentação e as regras prudenciais próprias do BCB (Res. BCB 436/2024), não as Res. CMN 4.557/4.606 — conferir a exigência do novo segmento",
-  "norma": "Res. BCB 436/2024; Res. CMN 5.194/2024",
+  "texto": "instituição regulada pelo BCB: desde 2025 segue normas prudenciais próprias do BCB, não as Res. CMN 4.553/4.557/4.606/4.958 (Res. CMN 5.194/2024) — no Tipo 3 (corretora, distribuidora, corretora de câmbio, conglomerado de IP) a segmentação é a da Res. BCB 436/2024; IP do Tipo 2 segue a Res. BCB 198/2022; administradora de consórcio fica fora da Res. BCB 436 — conferir a exigência do novo segmento",
+  "norma": "Res. CMN 5.194/2024; Res. BCB 436/2024 (arts. 1º, 2º e 5º)",
   "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=436"
  },
  "segmentos": [
@@ -20,8 +20,8 @@
    "para": "S4",
    "mudancas": [
     {
-     "texto": "Sai do PRS5 simplificado (17% do RWAS5; 12% para cooperativa filiada) e passa a cumprir PR de 8%, Nível I de 6% e Capital Principal de 4,5% do RWA, mais ACP Conservação de 2,5%.",
-     "norma": "Res. CMN 4.958/2021 (arts. 1º, 4º a 6º e 8º)",
+     "texto": "Sai do PRS5 simplificado (17% do RWAS5; 12% para cooperativa singular filiada a central) e passa a cumprir PR de 8%, Nível I de 6% e Capital Principal de 4,5% do RWA (cooperativa singular não filiada a central: 12%, 10% e 8,5%), mais ACP Conservação de 2,5% e ACP Contracíclico.",
+     "norma": "Res. CMN 4.606/2017 (art. 12) e Res. CMN 4.958/2021 (arts. 1º e 4º a 8º)",
      "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=4958",
      "confianca": "alta"
     },
@@ -38,14 +38,14 @@
      "confianca": "alta"
     },
     {
-     "texto": "Passa a divulgar Relatório GRSAC, só com as tabelas de governança e de compromissos (regra em vigor em 1º/1/2027).",
-     "norma": "Res. BCB 586/2026 (arts. 2º e 7º)",
+     "texto": "Passa a divulgar Relatório GRSAC a partir de 1º/1/2027, só com a tabela de governança (CRFRA-GOV); as de compromissos (COMP1 e COMP2) podem ficar para a data-base de 31/12/2028.",
+     "norma": "Res. BCB 586/2026 (arts. 2º, 7º, 12 e 14)",
      "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=586",
      "confianca": "alta"
     },
     {
-     "texto": "Se capta depósitos ou emite títulos, passa a apurar o LCRS diariamente a partir de 1º/7/2027 (mínimo de 0,70, e de 1,0 a partir de 1º/7/2028).",
-     "norma": "Res. CMN 5.296/2026, alterada pela 5.348/2026",
+     "texto": "Se autorizada a captar depósitos do público ou a emitir títulos, passa a apurar o LCRS diariamente a partir de 1º/7/2027 (mínimo de 0,70; 1,0 a partir de 1º/7/2028). Sem saldo dessas captações, pode ficar dispensada dos mínimos até 31/12/2029, comunicando o BCB até 1º/7/2027, mas segue apurando todo dia.",
+     "norma": "Res. CMN 5.296/2026 (arts. 2º, 4º, 8º e 14), alterada pela 5.348/2026",
      "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5296",
      "confianca": "alta"
     }
@@ -68,7 +68,7 @@
      "confianca": "alta"
     },
     {
-     "texto": "O risco de mercado passa a ser calculado pela abordagem padronizada por sensibilidades (RWASENS), no lugar dos componentes simplificados do S4 (regra de 1º/1/2027).",
+     "texto": "O risco de mercado passa a ser calculado pelo RWASENS, no lugar dos componentes RWAJUR1 a RWAJUR4, RWAACS, RWACOM e RWACAM, que ficam só para o S4 (regra de 1º/1/2027).",
      "norma": "Res. CMN 5.207/2025 (altera a Res. CMN 4.958/2021)",
      "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5207",
      "confianca": "alta"
@@ -80,8 +80,8 @@
      "confianca": "alta"
     },
     {
-     "texto": "Relatório GRSAC completo, com todas as tabelas (as quantitativas podem ser divulgadas a partir da data-base de 31/12/2028), e Pilar 3 com o conjunto de tabelas do S3.",
-     "norma": "Res. BCB 586/2026 (arts. 6º e 12)",
+     "texto": "A partir de 1º/1/2027, Relatório GRSAC com todas as tabelas (a CRFRA-EST e as tabelas CRFR1 a COMP2 podem ficar para a data-base de 31/12/2028) e Pilar 3 com o conjunto de tabelas do S3, em vez de só a tabela OVA do S4.",
+     "norma": "Res. BCB 586/2026 (arts. 6º, 12 e 14); Res. BCB 54/2020 (arts. 20 e 21)",
      "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=586",
      "confianca": "alta"
     }
@@ -98,14 +98,14 @@
      "confianca": "alta"
     },
     {
-     "texto": "Troca o LCRS pelo LCR: mínimo de 0,90 de 1º/1 a 30/6/2027 e de 1,0 a partir de 1º/7/2027.",
-     "norma": "Res. CMN 5.296/2026 (art. 6º)",
+     "texto": "Passa a cumprir o LCR, exigido de todo o S2: mínimo de 0,90 de 1º/1 a 30/6/2027 e de 1,0 a partir de 1º/7/2027 (no S3 só há o LCRS, a partir de 1º/7/2027 e só para quem é autorizado a captar depósitos ou emitir títulos).",
+     "norma": "Res. CMN 5.296/2026 (arts. 2º, 3º, 6º e 14), alterada pela 5.348/2026",
      "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5296",
      "confianca": "alta"
     },
     {
-     "texto": "Passa a cumprir Razão de Alavancagem mínima: 3% consolidado (2,5% em 2027 para não bancos) e 2,25% individual (1,5% em 2027).",
-     "norma": "Res. CMN 5.223/2025",
+     "texto": "Passa a cumprir Razão de Alavancagem mínima de 3% em base consolidada (com escalonamento — 2,5% em 2027 — só para quem não é banco, caixa econômica nem cooperativa de crédito) e, se integrar conglomerado prudencial, de 2,25% em base individual ou subconsolidada (1,5% em 2027), conforme critérios de materialidade do BCB.",
+     "norma": "Res. CMN 5.223/2025 (arts. 1º a 3º)",
      "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5223",
      "confianca": "alta"
     },
@@ -166,7 +166,30 @@
    "obrigacao": "Contratos de Banking as a Service já vigentes precisam estar adequados à nova regra (escopo de serviços, responsabilidades e controles do prestador).",
    "prazo": "2026-12-31",
    "aplica_a": {
-    "tipos": [],
+    "tipos": [
+     "Cooperativa de Crédito",
+     "Instituição de Pagamento",
+     "Sociedade de Crédito Direto",
+     "Banco Múltiplo",
+     "Sociedade Distribuidora de TVM",
+     "Sociedade de Crédito, Financiamento e Investimento",
+     "Sociedade Corretora de TVM",
+     "Sociedade Corretora de Câmbio",
+     "Sociedade de Crédito ao Microempreendedor",
+     "Sociedade de Arrendamento Mercantil",
+     "Agência de Fomento",
+     "Banco Comercial",
+     "Banco de Investimento",
+     "Sociedade de Empréstimo entre Pessoas",
+     "Companhia Hipotecária",
+     "Banco Comercial Estrangeiro - Filial no país",
+     "Banco de Câmbio",
+     "Banco de Desenvolvimento",
+     "Banco Múltiplo Cooperativo",
+     "Caixa Econômica Federal",
+     "BNDES",
+     "Associação de Poupança e Empréstimo"
+    ],
     "segmentos": [],
     "condicao": "nenhuma"
    },
@@ -174,13 +197,13 @@
    "norma": "Res. Conjunta nº 16/2025 (art. 22)",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20Conjunta&numero=16",
    "confianca": "alta",
-   "nota": "Só para quem presta BaaS. Também é gatilho para Digital Twin.",
+   "nota": "Vale para quem presta BaaS e para a instituição autorizada que contrata BaaS como tomadora. Cooperativas de crédito e arrendadoras só podem ser tomadoras; administradoras de consórcio e confederações de serviço não podem atuar em BaaS. Também é gatilho para Digital Twin.",
    "alcance": "parcial",
    "motivo_alcance": "só quem presta ou contrata serviços de BaaS"
   },
   {
    "tema": "Reforma tributária",
-   "obrigacao": "Começa a cobrança da CBS e acabam o PIS e a Cofins. O IBS é cobrado a 0,1%. Nos serviços financeiros, a soma IBS+CBS é de 10,85% em 2027 e 2028.",
+   "obrigacao": "A CBS passa a ser cobrada com a alíquota cheia (a de referência menos 0,1 ponto; em 2026 era 0,9%) e acabam o PIS e a Cofins. O IBS é cobrado a 0,1% (0,05% estadual + 0,05% municipal). Nos serviços financeiros, a soma IBS+CBS é de 10,85% em 2027 e 2028 (2 pontos a menos quando também incide ISS).",
    "prazo": "2027-01-01",
    "aplica_a": {
     "tipos": [],
@@ -188,7 +211,7 @@
     "condicao": "nenhuma"
    },
    "produto_matera": "RegTech",
-   "norma": "LC nº 214/2025 (art. 233, redação da LC nº 227/2026)",
+   "norma": "LC nº 214/2025 (arts. 344, 347 e 542; art. 233, redação da LC nº 227/2026)",
    "url": "https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp214.htm",
    "confianca": "alta",
    "nota": "Cronograma de 2027 confirmado também na página da Receita Federal sobre a reforma do consumo.",
@@ -211,7 +234,7 @@
   },
   {
    "tema": "Prudencial",
-   "obrigacao": "Risco de mercado passa a ser calculado pelo RWASENS (abordagem padronizada por sensibilidades), com novo leiaute do DDR (doc. 2011).",
+   "obrigacao": "No S1 a S3, o risco de mercado passa a usar o RWASENS no lugar dos componentes RWAJUR1 a RWAJUR4, RWAACS, RWACOM e RWACAM (o RWADRC e o RWACVA continuam) e acaba a parcela de modelo interno (RWAMINT), com novo leiaute do DDR (doc. 2011).",
    "prazo": "2027-01-01",
    "aplica_a": {
     "tipos": [],
@@ -226,7 +249,7 @@
    "norma": "Res. CMN nº 5.207/2025",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5207",
    "confianca": "alta",
-   "nota": "Procedimentos na Res. BCB nº 470/2025; DDR na IN BCB nº 785/2026. O S4 mantém os componentes simplificados.",
+   "nota": "Procedimentos na Res. BCB nº 470/2025; DDR na IN BCB nº 785/2026. O S4 mantém os componentes atuais (RWAJUR1 a RWAJUR4, RWAACS, RWACOM e RWACAM).",
    "alcance": "parcial",
    "motivo_alcance": "apuração no nível do conglomerado prudencial"
   },
@@ -246,13 +269,13 @@
    "norma": "Res. CMN nº 5.296/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5296",
    "confianca": "alta",
-   "nota": "Revoga a Res. nº 4.401/2015. Para o Tipo 3 do S2 vale a Res. BCB nº 560/2026.",
+   "nota": "Revoga a Res. nº 4.401/2015. Para o Tipo 3 do S2 vale a Res. BCB nº 560/2026. O LCRS (S3 e S4 autorizados a captar depósitos ou emitir títulos, ou que fazem aplicação centralizada para cooperativas filiadas) só vale a partir de 1º/7/2027 (Res. CMN nº 5.348/2026).",
    "alcance": "parcial",
-   "motivo_alcance": "apuração no nível do conglomerado prudencial; LCRS só para quem capta depósitos ou emite títulos"
+   "motivo_alcance": "apuração no nível do conglomerado prudencial"
   },
   {
    "tema": "Prudencial",
-   "obrigacao": "Razão de Alavancagem sobe: 1,5% individual e 2,5% consolidado para não bancos (3% e 2,25% a partir de 2028).",
+   "obrigacao": "Razão de Alavancagem sobe: mínimo individual de 1,5% para quem integra conglomerado prudencial (conforme critérios de materialidade do BCB) e consolidado de 2,5% para quem não é banco, caixa econômica nem cooperativa de crédito (2,25% individual e 3% consolidado a partir de 2028).",
    "prazo": "2027-01-01",
    "aplica_a": {
     "tipos": [],
@@ -266,13 +289,13 @@
    "norma": "Res. CMN nº 5.223/2025",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5223",
    "confianca": "alta",
-   "nota": "Bancos e cooperativas já cumprem 3% consolidado, sem escalonamento. Para o Tipo 3 vale a Res. BCB nº 478/2025.",
+   "nota": "Bancos, caixas econômicas e cooperativas de crédito devem cumprir 3% consolidado, sem escalonamento. Para o Tipo 3 vale a Res. BCB nº 478/2025.",
    "alcance": "parcial",
    "motivo_alcance": "apuração no nível do conglomerado prudencial"
   },
   {
    "tema": "Capital mínimo",
-   "obrigacao": "Capital social e PL mínimos pela nova metodologia: passa a valer 50% da diferença para o novo patamar.",
+   "obrigacao": "Capital social e PL mínimos pela nova metodologia: de 1º/1 a 30/6/2027, o mínimo é o valor da regra antiga mais 50% da diferença positiva para o novo patamar (75% de 1º/7 a 31/12/2027).",
    "prazo": "2027-01-01",
    "aplica_a": {
     "tipos": [],
@@ -280,15 +303,16 @@
     "condicao": "nenhuma"
    },
    "produto_matera": "RegTech",
-   "norma": "Res. Conjunta nº 14/2025 (art. 12)",
+   "norma": "Res. Conjunta nº 14/2025 (art. 12), com alterações da Res. Conjunta nº 19/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20Conjunta&numero=14",
    "confianca": "alta",
    "nota": "Não se aplica a associações sem fins lucrativos que administram consórcio.",
-   "alcance": "total"
+   "alcance": "parcial",
+   "motivo_alcance": "só quem tem o mínimo da nova metodologia acima do anterior; cooperativas de capital e empréstimo seguem regra própria (R$ 150 mil) e quem eleva o mínimo por mudar de objeto social ou de atividade cumpre 100% de imediato"
   },
   {
    "tema": "Riscos ESG",
-   "obrigacao": "Novo Relatório GRSAC: S1 a S3 divulgam todas as tabelas; o S4 divulga governança e compromissos.",
+   "obrigacao": "Novo Relatório GRSAC: S1 e S2 divulgam todas as tabelas; o S3 começa com governança, gerenciamento e risco climático (CRFRA-GOV, CRFRA-GER e CRFRB) e o S4 com governança (CRFRA-GOV). As demais tabelas do S3 e do S4, inclusive as de compromissos do S4, ficam para a data-base de 31/12/2028.",
    "prazo": "2027-01-01",
    "aplica_a": {
     "tipos": [],
@@ -301,10 +325,10 @@
     "condicao": "nenhuma"
    },
    "produto_matera": "RegTech",
-   "norma": "Res. BCB nº 586/2026",
+   "norma": "Res. BCB nº 586/2026 (arts. 6º, 7º, 12 e 14)",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=586",
    "confianca": "media",
-   "nota": "Data de vigência é certa. Não está claro se o relatório da data-base 31/12/2026 já segue o novo formato (prazo de 90 dias, ou 180 dias no primeiro).",
+   "nota": "Vigência em 1º/1/2027, quando a Res. BCB nº 139/2021 é revogada. A norma não diz qual é a primeira data-base; o primeiro relatório tem até 180 dias da data-base para ser divulgado.",
    "alcance": "parcial",
    "motivo_alcance": "relatório no nível do conglomerado prudencial"
   },
@@ -338,7 +362,7 @@
    "norma": "Res. CMN nº 5.252/2025",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5252",
    "confianca": "alta",
-   "nota": "Para as instituições reguladas pelo BCB vale a Res. BCB nº 513/2025.",
+   "nota": "Para administradoras de consórcio, IPs, corretoras e distribuidoras de TVM e corretoras de câmbio vale a Res. BCB nº 513/2025, que também traz informações adicionais em notas explicativas para todas as instituições.",
    "alcance": "parcial",
    "motivo_alcance": "só quem tem esse tipo de ativo ou passivo"
   },
@@ -364,7 +388,7 @@
   },
   {
    "tema": "Débito automático",
-   "obrigacao": "Fim do prazo para adequar contratos e autorizações de débito em conta de tributos, convênios de serviços públicos e planos de saúde.",
+   "obrigacao": "Fim do prazo para passar às regras do Pix Automático os contratos e autorizações de débito em conta de tributos, convênios de serviços públicos e planos de saúde cujo recebedor final é pessoa jurídica ou entidade não autorizada pelo BCB (salvo quando a instituição depositária é também a destinatária). Os demais débitos tinham até 1º/1/2026.",
    "prazo": "2027-01-01",
    "aplica_a": {
     "tipos": [],
@@ -381,7 +405,7 @@
   },
   {
    "tema": "Ativos virtuais",
-   "obrigacao": "Retenção cautelar de 24 horas em transferências de ativos virtuais acima de US$ 10 mil para entidades no exterior ou carteiras autocustodiadas.",
+   "obrigacao": "Retenção cautelar de 24 horas, contadas do aporte na carteira, antes de transferir ativos virtuais para entidade no exterior ou carteira autocustodiada, quando a operação (ou a soma do cliente no dia) passar de US$ 10 mil ou quando a política de riscos da instituição indicar.",
    "prazo": "2027-01-01",
    "aplica_a": {
     "tipos": [
@@ -392,7 +416,9 @@
      "Caixa Econômica Federal",
      "Sociedade Corretora de TVM",
      "Sociedade Distribuidora de TVM",
-     "Sociedade Corretora de Câmbio"
+     "Sociedade Corretora de Câmbio",
+     "Banco Múltiplo Cooperativo",
+     "Banco Comercial Estrangeiro - Filial no país"
     ],
     "segmentos": [],
     "condicao": "nenhuma"
@@ -418,7 +444,9 @@
      "Caixa Econômica Federal",
      "Sociedade Corretora de TVM",
      "Sociedade Distribuidora de TVM",
-     "Sociedade Corretora de Câmbio"
+     "Sociedade Corretora de Câmbio",
+     "Banco Múltiplo Cooperativo",
+     "Banco Comercial Estrangeiro - Filial no país"
     ],
     "segmentos": [],
     "condicao": "nenhuma"
@@ -427,7 +455,7 @@
    "norma": "Res. BCB nº 589/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=589",
    "confianca": "alta",
-   "nota": "Para SPSAV e para as instituições do art. 20 da Res. BCB nº 520/2025 que prestam esses serviços. Leiautes na IN BCB nº 713/2026.",
+   "nota": "Para as instituições do art. 20 da Res. BCB nº 520/2025 que prestam esses serviços: envio imediato para quem já atuava (art. 22) ou a partir do início dos serviços (art. 21); a forma de envio ainda será definida pelo BCB (art. 90-B). As SPSAV que já atuavam enviam esses dados desde o pedido de autorização (IN BCB nº 713/2026).",
    "alcance": "parcial",
    "motivo_alcance": "só quem presta serviços de ativos virtuais"
   },
@@ -483,7 +511,9 @@
      "Caixa Econômica Federal",
      "Sociedade Corretora de TVM",
      "Sociedade Distribuidora de TVM",
-     "Sociedade Corretora de Câmbio"
+     "Sociedade Corretora de Câmbio",
+     "Banco Múltiplo Cooperativo",
+     "Banco Comercial Estrangeiro - Filial no país"
     ],
     "segmentos": [],
     "condicao": "nenhuma"
@@ -514,7 +544,7 @@
   },
   {
    "tema": "Conduta",
-   "obrigacao": "Autorização seletiva do cliente PF para receber propagandas e ofertas ativas de crédito, pagamentos, câmbio e ativos virtuais.",
+   "obrigacao": "Entra em vigor a autorização seletiva: o cliente pessoa natural escolhe de quais produtos aceita propagandas e ofertas ativas individuais (crédito, pagamentos, câmbio e ativos virtuais; em IP, corretoras de câmbio, DTVM, CTVM, SPSAV e administradoras de consórcio, todos os produtos). Para cliente em atenção qualificada, só oferta de renegociação, portabilidade ou migração de saldo, sem dinheiro novo, com autorização por modalidade renovada todo ano.",
    "prazo": "2027-03-31",
    "aplica_a": {
     "tipos": [],
@@ -525,13 +555,13 @@
    "norma": "Res. BCB nº 602/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=602",
    "confianca": "alta",
-   "nota": "Clientes pessoa natural. Exige diretor responsável.",
+   "nota": "Clientes pessoa natural, inclusive empresário individual. Exige diretor responsável. Sistemas, políticas, controles e canais devem estar adequados em 120 dias da publicação (art. 12), em fevereiro de 2027.",
    "alcance": "parcial",
    "motivo_alcance": "só quem oferta produtos a clientes pessoa física"
   },
   {
    "tema": "Riscos",
-   "obrigacao": "O S3 passa a enviar ao BCB os dados da base de perdas operacionais.",
+   "obrigacao": "O S3 passa a ter de constituir a base de dados de risco operacional nos critérios da Circular nº 3.979/2020 e a remeter suas informações ao BCB, com histórico mínimo menor na transição (5 anos até 30/6/2027, subindo um ano por vez até 9 anos em 2031).",
    "prazo": "2027-06-01",
    "aplica_a": {
     "tipos": [],
@@ -581,11 +611,11 @@
    "confianca": "alta",
    "nota": "Para o Tipo 3 do S2 vale a Res. BCB nº 560/2026. A Res. BCB nº 614/2026 também ajusta a metodologia do LCR (Circular nº 3.749/2015) a partir de 1º/7/2027.",
    "alcance": "parcial",
-   "motivo_alcance": "apuração no nível do conglomerado prudencial; LCRS só para quem capta depósitos ou emite títulos"
+   "motivo_alcance": "apuração no nível do conglomerado prudencial (base consolidada e subconsolidada)"
   },
   {
    "tema": "Liquidez",
-   "obrigacao": "S3 e S4 que captam depósitos ou emitem títulos passam a apurar o LCRS diariamente, com mínimo de 0,70 (1,0 a partir de 1º/7/2028).",
+   "obrigacao": "S3 e S4 autorizados a captar depósitos ou emitir títulos (ou que fazem aplicação centralizada de recursos de cooperativas filiadas) passam a apurar o LCRS diariamente, com mínimo de 0,70 (1,0 a partir de 1º/7/2028).",
    "prazo": "2027-07-01",
    "aplica_a": {
     "tipos": [],
@@ -599,16 +629,40 @@
    "norma": "Res. CMN nº 5.296/2026, alterada pela 5.348/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5348",
    "confianca": "alta",
-   "nota": "Quem não tem essas captações pode ser dispensado do mínimo, mediante comunicação ao BCB (a apuração continua). Para o Tipo 3 vale a Res. BCB nº 607/2026. Metodologia de cálculo do LCRS na Res. BCB nº 614/2026 (vigência 1º/7/2027); as informações da apuração diária ficam à disposição do BCB por cinco anos.",
+   "nota": "Quem não tem saldo de depósitos nem de títulos emitidos fica dispensado do mínimo até 31/12/2029 (ou até passar a ter esse saldo) se comunicar o BCB até 1º/7/2027; a apuração diária continua. Para o Tipo 3 vale a Res. BCB nº 560/2026, com a redação da 607/2026. Metodologia de cálculo do LCRS na Res. BCB nº 614/2026 (vigência 1º/7/2027); as informações da apuração diária ficam à disposição do BCB por cinco anos.",
    "alcance": "parcial",
-   "motivo_alcance": "apuração no nível do conglomerado prudencial; LCRS só para quem capta depósitos ou emite títulos"
+   "motivo_alcance": "apuração no escopo do subconglomerado prudencial; só para quem é autorizado a captar depósitos ou emitir títulos (ou faz aplicação centralizada para cooperativas filiadas)"
   },
   {
    "tema": "Crédito",
    "obrigacao": "Política de risco de crédito ligada ao endividamento do tomador: indicadores ETI e CFI, patamares de risco, limite em relação ao PR e travas para CFI excessivo.",
    "prazo": "2027-07-01",
    "aplica_a": {
-    "tipos": [],
+    "tipos": [
+     "Cooperativa de Crédito",
+     "Instituição de Pagamento",
+     "Sociedade de Crédito Direto",
+     "Banco Múltiplo",
+     "Sociedade Distribuidora de TVM",
+     "Sociedade de Crédito, Financiamento e Investimento",
+     "Sociedade Corretora de TVM",
+     "Sociedade Corretora de Câmbio",
+     "Sociedade de Crédito ao Microempreendedor",
+     "Sociedade de Arrendamento Mercantil",
+     "Agência de Fomento",
+     "Banco Comercial",
+     "Banco de Investimento",
+     "Sociedade de Empréstimo entre Pessoas",
+     "Companhia Hipotecária",
+     "Banco Comercial Estrangeiro - Filial no país",
+     "Banco de Câmbio",
+     "Banco de Desenvolvimento",
+     "Banco Múltiplo Cooperativo",
+     "Caixa Econômica Federal",
+     "BNDES",
+     "Associação de Poupança e Empréstimo",
+     "Confederação de Serviços"
+    ],
     "segmentos": [],
     "condicao": "nenhuma"
    },
@@ -616,13 +670,13 @@
    "norma": "Res. CMN nº 5.349/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5349",
    "confianca": "alta",
-   "nota": "Altera as Res. 4.557 (S1-S4) e 4.606 (S5). Para o Tipo 3 vale a Res. BCB nº 608/2026.",
+   "nota": "Altera as Res. 4.557 (S1-S4) e 4.606 (S5). Para o Tipo 2 (IP) e o Tipo 3 vale a Res. BCB nº 608/2026, com a mesma vigência.",
    "alcance": "parcial",
-   "motivo_alcance": "só quem concede crédito a pessoa física (ou o produto citado)"
+   "motivo_alcance": "só quem tem exposição a risco de crédito (contraparte pessoa física ou jurídica)"
   },
   {
    "tema": "Prudencial",
-   "obrigacao": "Mudanças no RWA de crédito: compromissos de adquirir ou originar ativos e FIDC de classe única tratado como securitização.",
+   "obrigacao": "Mudanças no RWA de crédito: compromissos de adquirir ou originar ativos passam a ser exposição, e a cota de FIDC de classe única é equiparada a título de securitização para a diligência sobre os ativos do fundo (art. 19, §§ 4º e 5º); fora disso, segue tratada como cota de fundo.",
    "prazo": "2027-07-01",
    "aplica_a": {
     "tipos": [],
@@ -670,10 +724,10 @@
    "produto_matera": "Pagamentos",
    "norma": "Res. BCB nº 587/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=587",
-   "confianca": "media",
-   "nota": "Alcance exato da obrigação para os provedores de conta-salário a confirmar no Regulamento Pix.",
+   "confianca": "alta",
+   "nota": "Todo participante do Pix que mantém conta-salário terá de oferecer o Pix Automático a partir dela (art. 11-S do Regulamento do Pix: oferta obrigatória para todo provedor de conta transacional; na conta-salário, só as jornadas 'a' e 'b').",
    "alcance": "parcial",
-   "motivo_alcance": "oferta facultativa ou alcance a confirmar — ver nota"
+   "motivo_alcance": "só participantes do Pix que mantêm conta-salário"
   },
   {
    "tema": "Crédito",
@@ -711,13 +765,13 @@
    "norma": "Res. BCB nº 601/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=601",
    "confianca": "alta",
-   "nota": "Clientes pessoa natural. Exige diretor responsável.",
+   "nota": "Clientes pessoa natural. Exige diretor responsável. As obrigações valem a partir de 1º/7/2027, mas sistemas, políticas, controles e canais devem estar adequados em 180 dias da publicação (art. 11), em abril de 2027.",
    "alcance": "parcial",
    "motivo_alcance": "só quem concede crédito a pessoa física (ou o produto citado)"
   },
   {
    "tema": "Crédito",
-   "obrigacao": "Restrições a crédito novo para cliente com atraso de 90 dias ou mais (só renegociação, portabilidade ou migração) e regras de contratação por voz ou mensagem.",
+   "obrigacao": "Cliente PF ou PJ com atraso de 90 dias ou mais no SFN (ou com operação na carteira C5) só pode contratar renegociação, portabilidade ou migração de saldo, sem dinheiro novo (exceções: recuperação judicial, garantia real suficiente, consignado e a modalidade especial com juros reduzidos). A oferta pode ser negociada por voz ou mensagem, mas a contratação só se conclui no canal digital da instituição, com autenticação, ou presencialmente.",
    "prazo": "2027-07-01",
    "aplica_a": {
     "tipos": [
@@ -737,7 +791,8 @@
      "Sociedade de Crédito ao Microempreendedor",
      "Sociedade de Arrendamento Mercantil",
      "Companhia Hipotecária",
-     "Associação de Poupança e Empréstimo"
+     "Associação de Poupança e Empréstimo",
+     "Banco de Câmbio"
     ],
     "segmentos": [],
     "condicao": "nenhuma"
@@ -747,7 +802,7 @@
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5350",
    "confianca": "alta",
    "alcance": "parcial",
-   "motivo_alcance": "só quem concede crédito a pessoa física (ou o produto citado)"
+   "motivo_alcance": "só quem concede crédito ou arrendamento mercantil financeiro (cliente PF ou PJ)"
   },
   {
    "tema": "Crédito",
@@ -840,9 +895,7 @@
    "obrigacao": "Emissor de pós-pago não pode aumentar e deve reduzir aos poucos o limite de quem financiou 3 ou mais faturas no rotativo em 6 meses.",
    "prazo": "2027-07-01",
    "aplica_a": {
-    "tipos": [
-     "Instituição de Pagamento"
-    ],
+    "tipos": [],
     "segmentos": [],
     "condicao": "nenhuma"
    },
@@ -850,13 +903,13 @@
    "norma": "Res. BCB nº 610/2026 (altera a Res. BCB nº 96/2021)",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=610",
    "confianca": "alta",
-   "nota": "A contagem das faturas considera dados a partir da data-base de janeiro de 2027.",
+   "nota": "Conta as faturas financiadas no rotativo em qualquer instituição do SPB e do SFN (dados do SCR e do Open Finance), a partir da data-base de janeiro de 2027 (art. 6º-C).",
    "alcance": "parcial",
-   "motivo_alcance": "só quem concede crédito a pessoa física (ou o produto citado)"
+   "motivo_alcance": "só emissores de cartão de crédito ou de outro instrumento pós-pago (titular PF ou PJ)"
   },
   {
    "tema": "Capital mínimo",
-   "obrigacao": "Capital social e PL mínimos: passa a valer 75% da diferença para o novo patamar (100% a partir de 1º/1/2028).",
+   "obrigacao": "Capital social e PL mínimos pela nova metodologia: de 1º/7 a 31/12/2027, o mínimo é o valor da regra antiga mais 75% da diferença positiva para o novo patamar (100% a partir de 1º/1/2028).",
    "prazo": "2027-07-01",
    "aplica_a": {
     "tipos": [],
@@ -864,10 +917,11 @@
     "condicao": "nenhuma"
    },
    "produto_matera": "RegTech",
-   "norma": "Res. Conjunta nº 14/2025 (art. 12)",
+   "norma": "Res. Conjunta nº 14/2025 (art. 12), com alterações da Res. Conjunta nº 19/2026",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20Conjunta&numero=14",
    "confianca": "alta",
-   "alcance": "total"
+   "alcance": "parcial",
+   "motivo_alcance": "só quem tem o mínimo da nova metodologia acima do anterior; cooperativas de capital e empréstimo seguem regra própria (R$ 150 mil) e quem eleva o mínimo por mudar de objeto social ou de atividade cumpre 100% de imediato"
   },
   {
    "tema": "Prudencial",
@@ -934,7 +988,7 @@
   },
   {
    "tema": "Cooperativas",
-   "obrigacao": "Cooperativas de crédito passam a informar no DLO o saldo dos recursos captados de municípios: primeira data-base março de 2027, remessa até 5/5/2027.",
+   "obrigacao": "Cooperativas de crédito passam a informar no DLI (documento 2062 — limites operacionais individuais) o saldo dos recursos captados de municípios: primeira data-base março de 2027, remessa até 5/5/2027.",
    "prazo": "2027-05-05",
    "aplica_a": {
     "tipos": [
@@ -949,16 +1003,16 @@
     "condicao": "nenhuma"
    },
    "produto_matera": "RegTech",
-   "norma": "Res. BCB nº 615/2026 (altera a Res. BCB nº 69/2021)",
+   "norma": "Res. BCB nº 615/2026 (altera o art. 3º da Res. BCB nº 69/2021; prazo de remessa na IN BCB nº 85/2021)",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=615",
    "confianca": "alta",
-   "nota": "A partir da mesma data-base entram no DLO o MATPF das associadas ao FGC e o limite por credor e devedor nas operações intermediadas por SEP. Cooperativas do S5 seguem dispensadas.",
+   "nota": "A partir da mesma data-base entram no DLI o MATPF das instituições associadas ao FGC relacionadas no art. 11 do Anexo I à Res. nº 4.222/2013 e o limite por credor e devedor nas operações intermediadas por SEP. Cooperativas do S5 seguem dispensadas.",
    "alcance": "parcial",
    "motivo_alcance": "só quem capta recursos de municípios"
   },
   {
    "tema": "Prudencial",
-   "obrigacao": "Instituições de pagamento de conglomerado Tipo 1 do S1/S2 ou Tipo 3 do S2 deixam de ser dispensadas do DLO completo: primeira data-base abril de 2027, remessa até 5/6/2027.",
+   "obrigacao": "Instituições de pagamento de conglomerado Tipo 1 do S1/S2 ou de conglomerado Tipo 3 do S2 deixam de ser dispensadas do DLI (documento 2062 — limites operacionais individuais): primeira data-base abril de 2027, remessa até 5/6/2027.",
    "prazo": "2027-06-05",
    "aplica_a": {
     "tipos": [
@@ -971,7 +1025,7 @@
     "condicao": "nenhuma"
    },
    "produto_matera": "RegTech",
-   "norma": "Res. BCB nº 615/2026 (altera a Res. BCB nº 69/2021)",
+   "norma": "Res. BCB nº 615/2026 (altera o art. 7º da Res. BCB nº 69/2021; prazo de remessa na IN BCB nº 85/2021)",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=615",
    "confianca": "alta",
    "alcance": "parcial",
@@ -979,7 +1033,7 @@
   },
   {
    "tema": "Pagamentos de varejo",
-   "obrigacao": "Documento 6209 (pagamentos de varejo e canais de atendimento) no leiaute V2.0.8 — novo canal 99 (outros), 05 = agências/postos físicos — já para os dados do 1º trimestre de 2027.",
+   "obrigacao": "Documento 6209 (pagamentos de varejo e canais de atendimento) no leiaute V2.0.8 — novo código 99 (outros) no canal de acesso; código 05 passa a 'agências/postos físicos'. Prazo de adequação em 1º/4/2027, já para os dados do 1º trimestre de 2027, que vencem em 30/4/2027.",
    "prazo": "2027-04-01",
    "aplica_a": {
     "tipos": [
@@ -998,12 +1052,11 @@
     "condicao": "nenhuma"
    },
    "produto_matera": "RegTech",
-   "norma": "IN BCB nº 793/2026",
+   "norma": "IN BCB nº 793/2026 (art. 3º; prazo de remessa na IN BCB nº 335/2022, art. 2º)",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=793",
    "confianca": "alta",
    "nota": "Vigência em 4/1/2027. Leiaute em bcb.gov.br/estabilidadefinanceira/leiautedocumentoscrd.",
-   "alcance": "parcial",
-   "motivo_alcance": "quem remete o documento 6209 (IN BCB 335/2022)"
+   "alcance": "total"
   },
   {
    "tema": "Pagamentos de varejo",
@@ -1102,7 +1155,7 @@
   },
   {
    "tema": "Cooperativas",
-   "obrigacao": "Cooperativas de crédito de sistema passam a remeter balancetes e balanços individuais pela confederação ou banco cooperativo (sistema de três níveis) ou pela central (dois níveis), a partir da data-base de julho de 2028.",
+   "obrigacao": "Cooperativas de crédito de sistema passam a remeter seus balancetes e balanços individuais à confederação ou ao banco cooperativo (sistema de três níveis) ou à central (dois níveis), e não mais direto ao BCB, a partir da data-base de julho de 2028.",
    "prazo": "2028-07-01",
    "aplica_a": {
     "tipos": [
@@ -1115,7 +1168,7 @@
    "norma": "Res. CMN nº 5.317/2026 (arts. 2º-A e 9º-A da Res. CMN nº 4.911/2021)",
    "url": "https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5317",
    "confianca": "alta",
-   "nota": "Até a data-base de junho de 2028 as cooperativas de sistema seguem remetendo direto ao BCB.",
+   "nota": "Até a data-base de junho de 2028 as cooperativas de sistema seguem remetendo direto ao BCB. A Res. CMN nº 5.317/2026 não diz como nem em que prazo a confederação ou a central leva esses documentos ao BCB.",
    "alcance": "parcial",
    "motivo_alcance": "só cooperativas filiadas a sistema de dois ou três níveis"
   },

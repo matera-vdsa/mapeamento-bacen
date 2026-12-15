@@ -31,7 +31,7 @@ def _prepara(raiz, nome):
     (dst / "relatorios").mkdir(parents=True)
     shutil.copytree(BASE / "codigo", dst / "codigo", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(BASE / "historico", dst / "historico")
-    for arq in ("config.json", "dashboard-bacen.html"):
+    for arq in ("config.json", "dashboard-bacen.html", "destinatarios.xlsx"):   # I8 (Operador); apagada no fim
         if (BASE / arq).exists():
             shutil.copy2(BASE / arq, dst / arq)
     rel = BASE / "relatorios"

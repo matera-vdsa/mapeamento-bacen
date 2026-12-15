@@ -49,10 +49,35 @@ def _br(n):
     return f"{n:,.0f}".replace(",", ".")
 
 
+# partículas que ficam em minúscula no meio do nome (português e as de nomes estrangeiros comuns)
+_PARTICULAS = {"de", "da", "do", "das", "dos", "e", "em", "na", "no", "nas", "nos", "para", "por",
+               "com", "a", "o", "as", "os", "ao", "aos", "à", "às", "of", "and", "the", "del", "la", "y"}
+
+
+_VOGAIS = set("AEIOUYÁÉÍÓÚÂÊÎÔÛÃÕÀÜaeiouyáéíóúâêîôûãõàü")
+
+
+def titulo_pt(n):
+    """'BANCO DO ESTADO DE SERGIPE' -> 'Banco do Estado de Sergipe' (a 1ª palavra fica maiúscula);
+    palavra sem vogal é sigla e fica como veio: 'BTG PACTUAL' -> 'BTG Pactual', 'XYZ DTVM'."""
+    orig = str(n or "").split(" ")
+    tit = str(n or "").title().split(" ")
+    out = []
+    for i, (o, t) in enumerate(zip(orig, tit)):
+        letras = [c for c in o if c.isalpha()]
+        if len(letras) >= 2 and not _VOGAIS.intersection(letras):
+            out.append(o)
+        elif i and t.lower() in _PARTICULAS:
+            out.append(t.lower())
+        else:
+            out.append(t)
+    return " ".join(out)
+
+
 def _curto(nome):
     n = re.split(r" - | S\.?A\.?(?:\s|$)|\bS/A\b| LTDA", nome or "")[0]
     n = re.sub(r"\s+", " ", n).strip()
-    return (n.title() if n.isupper() else n)[:60]
+    return (titulo_pt(n) if n.isupper() else n)[:60]
 
 
 _FEMININOS = ("Cooperativa", "Sociedade", "Instituição", "Instituicao", "Agência", "Agencia",
@@ -64,7 +89,7 @@ def _quem(nome):
     """'o Banco Honda', 'o Paraná Banco', 'a Cooperativa X', 'a Midway' (empresa)."""
     n = _curto(nome)
     palavras = n.split()
-    if palavras and ("Banco" in (palavras[0], palavras[-1]) or palavras[0] == "BNDES"):
+    if palavras and ("Banco" in (palavras[0], palavras[-1]) or palavras[0] in ("BNDES", "Bndes", "Bank")):
         return f"o {n}"
     return f"a {n}"
 

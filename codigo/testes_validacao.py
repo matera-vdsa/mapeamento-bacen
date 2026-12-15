@@ -1771,6 +1771,30 @@ def main():
     teste("I7 regras da memória do e-mail (2 semanas, sinal novo, reenvio, gatilho que volta, prazos)",
           not err, str(err[:3]))
 
+    # I8 — resposta do time vai para o Operador (Reply-To), não para a caixa do remetente
+    import envio_email as _ee
+    from email.utils import formataddr as _fa
+    err = []
+    lista_i8, _ = _ee.le_destinatarios(PASTA / "destinatarios.xlsx")
+    ops_i8 = lista_i8["Operador"]
+    msg_i8 = _ee.monta_mensagem("t", "<p>t</p>", "t", "radar@exemplo.com",
+                                {"Para": [("Fulano", "fulano@exemplo.com")]}, responder_para=ops_i8)
+    if (msg_i8["Reply-To"] or "") != ", ".join(_fa(o) for o in ops_i8):
+        err.append(f"Reply-To montado: {msg_i8['Reply-To']!r}")
+    if _ee.monta_mensagem("t", "<p>t</p>", "t", "radar@exemplo.com", {"Para": [("F", "f@exemplo.com")]})["Reply-To"]:
+        err.append("Reply-To sem pedido")
+    _cfg_i8 = json.loads((PASTA / "config.json").read_text(encoding="utf-8")) if (PASTA / "config.json").exists() else {}
+    _conta_i8 = (_cfg_i8.get("conta_ses") or "").strip() or _ee.conta_ses_padrao()
+    ok_sim, msg_sim = _ee.envia_radar(PASTA, _conta_i8, simular=True)
+    if ok_sim and (("respostas para: " in msg_sim) != bool(ops_i8)
+                   or any(e not in msg_sim.split("respostas para: ")[-1] for _, e in ops_i8)):
+        err.append("envio para a lista não leva o Operador como 'responder para'")
+    ok_t, msg_t = _ee.envia_radar(PASTA, _conta_i8, so_operador=True, teste=True, simular=True)
+    if ok_t and "respostas para" in msg_t:
+        err.append("e-mail só para o Operador não precisa de 'responder para'")
+    teste(f"I8 respostas do time vão para o Operador ({len(ops_i8)} operador(es)), nunca para o remetente",
+          not err and bool(ops_i8), str(err[:3]) or "sem Operador em destinatarios.xlsx")
+
     # ================= J. NORMAS NOVAS DO BCB =================
     print("--- J. Normas novas do BCB (busca de normas ao vivo)")
     import normas_bcb as _nb
@@ -2200,8 +2224,8 @@ def main():
                 esp = "Sem oportunidade"
             if f["Resultado"] != esp:
                 err.append(f"{c}: aba '{f['Resultado']}', recalculado '{esp}'")
-        m = re.search(r"(\d+) contas mostradas · (\d+) viraram oportunidade.*?· (\d+) já estavam em negociação · (\d+) são clientes",
-                      corpo_i)
+        m = re.search(r"(\d+) contas? mostradas? · (\d+) (?:virou|viraram) oportunidade.*?· (\d+) já "
+                      r"(?:estava|estavam) em negociação · (\d+) (?:é cliente|são clientes)", corpo_i)
         cont = collections.Counter(f["Resultado"] for f in funil_aba)
         if not m or (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))) != (
                 len(funil_aba), cont["Virou oportunidade"], cont["Já estava em negociação"], cont["É cliente da Matera"]):

@@ -2335,6 +2335,11 @@ def eventos_janela(replay, hoje, dias, categorias=EVENTOS_DE_CONTA):
 SEM_EVENTO = ("Referência", "Primeira execução", "Sem novidades")
 
 
+def _qtd(n, singular, plural):
+    """'1 dia' / '2 dias' — o resumo vai para o time, sem '1 dias'."""
+    return f"{n} {singular if n == 1 else plural}"
+
+
 def junta_novidades(novidades, intermediarias, hoje, base_data=""):
     """A aba Novidades e o resumo cobrem desde o ÚLTIMO E-MAIL ao time: aos eventos desta
     execução somam-se os das execuções que o time não recebeu (memoria_email). Sem isso, a
@@ -2473,7 +2478,7 @@ def _curto(nome):
     """Nome legível: corta a razão social no tipo jurídico ('S.A.', 'LTDA', ' - ')."""
     n = re.split(r" - | S\.?A\.?(?:\s|$)|\bS/A\b| LTDA", nome or "")[0]
     n = re.sub(r"\s+", " ", n).strip()
-    return (n.title() if n.isupper() else n)[:55]
+    return (gatilhos.titulo_pt(n) if n.isupper() else n)[:55]
 
 
 def _br(n):
@@ -2530,7 +2535,7 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
     try:
         d_ant = dt.date.fromisoformat(anterior_data)
         desde = (f"o que mudou desde {'o e-mail de ' if ref_email else ''}"
-                 f"{d_ant.strftime('%d/%m/%Y')}, {(hoje - d_ant).days} dias")
+                 f"{d_ant.strftime('%d/%m/%Y')}, {_qtd((hoje - d_ant).days, 'dia', 'dias')}")
     except ValueError:
         d_ant, desde = None, "primeira execução"
     ref_txt = (f"desde o e-mail de {d_ant.strftime('%d/%m')}" if ref_email and d_ant
@@ -2705,7 +2710,8 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
         quando = (f"desde o e-mail de {d_ant.strftime('%d/%m')}" if ref_email and d_ant
                   else "nos últimos 7 dias")
         if no_email:
-            L.append(f"NORMAS NOVAS DO BCB — publicadas {quando} (confira a norma antes de usar)")
+            L.append(f"NORMAS NOVAS DO BCB — publicadas {quando} (entre parênteses, o produto Matera provável "
+                     f"pela ementa; confira a norma antes de usar)")
             for n in no_email:
                 em = n["Ementa"] if len(n["Ementa"]) <= 170 else n["Ementa"][:167].rstrip() + "…"
                 L.append(f"  • {n['Publicada em'][:5]} — {n['_curta']} "
@@ -2814,11 +2820,13 @@ def escreve_resumo(caminho, novidades, hoje, *, anterior_data="", serie=None, co
     if funil_resumo and funil_resumo["mostradas"]:
         f = funil_resumo
         desde = f"{f['desde'][8:10]}/{f['desde'][5:7]}/{f['desde'][:4]}"
-        med = (f" (mediana de {f['mediana_dias']:.0f} dias até a oportunidade)"
+        med = (f" (mediana de {_qtd(round(f['mediana_dias']), 'dia', 'dias')} até a oportunidade)"
                if f["mediana_dias"] is not None else "")
         L.append(f"O RADAR NO FUNIL — contas que o e-mail mostrou desde {desde} e o Salesforce hoje")
-        L.append(f"  {f['mostradas']} contas mostradas · {f['viraram']} viraram oportunidade depois de "
-                 f"aparecer{med} · {f['ja_negociacao']} já estavam em negociação · {f['clientes']} são clientes")
+        L.append(f"  {_qtd(f['mostradas'], 'conta mostrada', 'contas mostradas')} · "
+                 f"{_qtd(f['viraram'], 'virou', 'viraram')} oportunidade depois de aparecer{med} · "
+                 f"{_qtd(f['ja_negociacao'], 'já estava', 'já estavam')} em negociação · "
+                 f"{_qtd(f['clientes'], 'é cliente', 'são clientes')}")
         for n in f["novas"][:5]:
             L.append(f"  • Nova: {_curto(n['Conta'])} — no e-mail de {n['Primeiro e-mail'][:5]}, "
                      f"oportunidade criada em {n['Oportunidade criada em'][:5]}")
@@ -3862,9 +3870,11 @@ def main():
             [f"Faxina do Salesforce: {sum(faxina_crm.values())} pendência(s) em crm\\"
              f"{crm_salesforce.ARQ_FAXINA} — " + "; ".join(f"{k}: {v}" for k, v in faxina_crm.items())
              + " (arquivo só para o Operador: fora do e-mail e do anexo)"] if faxina_crm else []) + (
-            [f"Radar no funil: {funil_resumo['mostradas']} contas mostradas pelo e-mail desde "
+            [f"Radar no funil: {_qtd(funil_resumo['mostradas'], 'conta mostrada', 'contas mostradas')} "
+             f"pelo e-mail desde "
              f"{funil_resumo['desde'][8:10]}/{funil_resumo['desde'][5:7]}/{funil_resumo['desde'][:4]}, "
-             f"{funil_resumo['viraram']} viraram oportunidade depois (aba Radar no funil)"] if funil_resumo else []),
+             f"{_qtd(funil_resumo['viraram'], 'virou', 'viraram')} oportunidade depois (aba Radar no funil)"]
+            if funil_resumo else []),
         "normas_linha": (f"Normas do BCB: busca de normas indisponível ({normas_problema})"
                          if normas_problema else
                          f"Normas do BCB: {len(normas)} normas dos últimos {normas_bcb.DIAS_JANELA} dias "
