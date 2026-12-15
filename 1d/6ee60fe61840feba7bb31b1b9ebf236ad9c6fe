@@ -1,0 +1,41 @@
+codigo/atualizar_mapeamento_bacen.py
+  s_9520d7d2961fd4::t_b3bfd0422a7add 49,2505-2506,2717-2719,2798-2825,3284-3290,3394-3396,3401-3403,3815-3837,3853-3856,3861-3867,3889
+codigo/memoria_email.py
+  s_9520d7d2961fd4::t_b3bfd0422a7add 210-212,214-215
+codigo/normas_bcb.py
+  s_9520d7d2961fd4::t_4f11f854c6d893 256-383
+codigo/funil_radar.py
+  s_9520d7d2961fd4::t_410d595d6dc7ec 1-157
+codigo/ferramentas/verifica_mutacoes.py
+  s_9520d7d2961fd4::t_03ed2e47bb8650 7,13,45-46,193-208,216-224,250
+  s_9520d7d2961fd4::t_a8fbd45d2803d3 209-215
+codigo/crm_salesforce.py
+  s_9520d7d2961fd4::t_654c7a277f9ee5 203,207-210,214-216
+  s_9520d7d2961fd4::t_8e9fb5b7c4e538 132
+  s_9520d7d2961fd4::t_65fd81425aae96 98-131,133-139,141-144,146,150-183,187-188,190-191
+  s_9520d7d2961fd4::t_27b77a842702fd 403-405
+  s_9520d7d2961fd4::t_531adf2a95ba7f 285-395
+codigo/envio_email.py
+  s_9520d7d2961fd4::t_b3bfd0422a7add 24,35,446-450
+README.md
+  s_9520d7d2961fd4::t_78f4f9f521135c 30-31,94-113,122-127,184,188,194-197,204
+codigo/testes_validacao.py
+  s_9520d7d2961fd4::t_b152ef236a66f3 16-17,1992-1993,1995,2047-2116,2127-2247
+  s_9520d7d2961fd4::t_03ed2e47bb8650 2117-2126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1d6ee60fe61840feba7bb31b1b9ebf236ad9c6fe",
+  "prompts": {},
+  "sessions": {
+    "s_9520d7d2961fd4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "222ab8f3-3b15-49da-a9a1-77cb060e0920",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Vitor da Silva Ammari <vitor.ammari@matera.com>"
+    }
+  }
+}
