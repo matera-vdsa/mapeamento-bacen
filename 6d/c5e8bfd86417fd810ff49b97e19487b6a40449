@@ -1,0 +1,29 @@
+codigo/atualizar_mapeamento_bacen.py
+  s_9520d7d2961fd4::t_31537c98d44d0a 2841-2846,2856-2859,2874-2875,2889-2898,2900-2902,2906,2908-2909
+codigo/envio_email.py
+  s_9520d7d2961fd4::t_31537c98d44d0a 25,181-189,202-204,206-218,241,272,317,331-334,438,440-441
+codigo/testes_validacao.py
+  s_9520d7d2961fd4::t_31537c98d44d0a 736-745,897-906,1813-1851,1953-1957
+codigo/ferramentas/verifica_mutacoes.py
+  s_9520d7d2961fd4::t_ef4f0b269fd4c8 143-147
+README.md
+  s_9520d7d2961fd4::t_002742955a8e2a 133-138
+codigo/normas_bcb.py
+  s_9520d7d2961fd4::t_31537c98d44d0a 118-122,128-129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6dc5e8bfd86417fd810ff49b97e19487b6a40449",
+  "prompts": {},
+  "sessions": {
+    "s_9520d7d2961fd4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "222ab8f3-3b15-49da-a9a1-77cb060e0920",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Vitor da Silva Ammari <vitor.ammari@matera.com>"
+    }
+  }
+}
