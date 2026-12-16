@@ -164,6 +164,12 @@ estoque completo; o critério de cada linha fica numa coluna própria:
   caixa do remetente (clipping@).
 - **Semana com problema** (alguma fonte do BCB com falha ou pontuação suspensa): vai **só
   para o Operador**, com o motivo. Para mandar ao time depois de conferir: `--enviar`.
+- **Portão de qualidade** (desde 15/12/2026): antes de enviar, a execução de segunda roda a
+  bateria de testes sobre a planilha que acabou de gerar. Se falhar um teste que olha só os
+  arquivos gerados, o e-mail vai só para o Operador, com os códigos dos testes; o detalhe fica em
+  `historico\execucoes-agendadas.log`. Falha de teste que confere amostra na fonte ao vivo (lista
+  `TESTES_QUE_USAM_INTERNET`) não segura o envio. Bateria que não termina tenta de novo uma vez.
+  Isso leva de 3 a 5 minutos a mais.
 - **Execução que falha**: o Operador recebe um alerta por e-mail; nada vai ao time.
 - **Log**: `historico/execucoes-agendadas.log`. Uma trava impede que a execução manual e a
   agendada rodem ao mesmo tempo.

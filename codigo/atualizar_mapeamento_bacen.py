@@ -4037,6 +4037,60 @@ def _conta_ses():
     return (CONFIG.get("conta_ses") or "").strip() or envio_email.conta_ses_padrao()
 
 
+# ---------------------------------------------------------------------------- portão de qualidade
+# Antes do e-mail ao time, a bateria de testes roda sobre a planilha DESTA execução. Testes que
+# conferem amostra contra a fonte AO VIVO (internet) não seguram o envio: a falha deles pode ser só
+# a API do BCB fora do ar, ou mudando entre a geração e o teste. Os demais olham só os arquivos
+# gerados: se um deles falhar, o e-mail vai só para o Operador, com o motivo. Teste novo que
+# consulte a internet entra nesta lista (o teste I10 confere que os códigos existem).
+TESTES_QUE_USAM_INTERNET = frozenset({"B3", "C1", "C2", "C3", "C4", "C5", "D7", "E11", "G7", "G8",
+                                      "G12", "H7", "J1", "J5"})
+TEMPO_MAX_TESTES = 1800          # segundos (a bateria leva de 3 a 5 minutos)
+
+
+def avalia_bateria(saida):
+    """Saída do testes_validacao.py -> (ok, motivo, falhas que seguram o envio, falhas ao vivo)."""
+    if "RESULTADO:" not in (saida or ""):
+        return False, "a bateria de testes não terminou", [], []
+    falhas = []
+    for m in re.finditer(r"^\[FAIL\] ([A-Z]\d+[a-z]?)\b", saida, re.M):
+        if m.group(1) not in falhas:
+            falhas.append(m.group(1))
+    seguram = [f for f in falhas if f not in TESTES_QUE_USAM_INTERNET]
+    ao_vivo = [f for f in falhas if f in TESTES_QUE_USAM_INTERNET]
+    if seguram:
+        return False, f"teste de qualidade falhou: {', '.join(seguram)}", seguram, ao_vivo
+    return True, ("testes de qualidade ok" + (f" (conferência ao vivo falhou em {', '.join(ao_vivo)}, "
+                                              f"o que não segura o envio)" if ao_vivo else "")), [], ao_vivo
+
+
+def portao_de_qualidade():
+    """Roda a bateria sobre a planilha desta execução. -> (ok, motivo, saída). Nunca levanta. Se a
+    bateria não terminar (rede caiu no meio, por exemplo), tenta mais uma vez."""
+    import subprocess
+    if getattr(sys, "frozen", False):          # o .exe não leva a bateria: a tarefa usa o Python
+        return True, "testes de qualidade não rodam pelo .exe (a tarefa agendada usa o Python)", ""
+    py = Path(sys.executable)
+    if py.name.lower() == "pythonw.exe" and py.with_name("python.exe").exists():
+        py = py.with_name("python.exe")        # pythonw não tem saída de texto confiável
+    cmd = [str(py), "-I", "-X", "utf8", str(OUT_DIR / "codigo" / "testes_validacao.py")]
+    saida, ok, motivo = "", False, "a bateria de testes não rodou"
+    for _tentativa in (1, 2):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=TEMPO_MAX_TESTES, cwd=str(OUT_DIR), stdin=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            saida = (r.stdout or "") + (r.stderr or "")
+        except subprocess.TimeoutExpired:
+            saida = f"a bateria passou de {TEMPO_MAX_TESTES // 60} minutos"
+        except OSError as e:
+            saida = f"não foi possível rodar a bateria: {e.__class__.__name__}: {e}"
+        ok, motivo, _seguram, _ao_vivo = avalia_bateria(saida)
+        if "RESULTADO:" in saida:              # terminou: vale o resultado (teste que falhou não se repete)
+            break
+    return ok, motivo, saida
+
+
 def executa_agendado():
     """Toda segunda: roda o radar e envia o e-mail. Semana com fonte com problema (ou com a
     pontuação suspensa) vai SÓ para o Operador, com o motivo; execução que falhou vira
@@ -4049,6 +4103,8 @@ def executa_agendado():
     try:
         with trava_execucao():
             resultado = main()
+            # portão de qualidade ainda sob a trava: nenhuma execução manual troca os arquivos no meio
+            ok_q, motivo_q, saida_q = portao_de_qualidade()
     except BaseException as e:              # noqa: BLE001 - inclusive SystemExit do gerador
         import traceback
         traceback.print_exc()
@@ -4067,6 +4123,11 @@ def executa_agendado():
     problemas = [ROTULO_FONTE.get(f, f) for f in resultado["fontes_com_problema"]]
     motivos = ([f"fonte com problema: {', '.join(problemas)}"] if problemas else []) + \
               ([f"pontuação suspensa ({resultado['suspensa']})"] if resultado["suspensa"] else [])
+    print(f"Portão de qualidade: {motivo_q}")
+    if not ok_q:
+        # o detalhe de cada teste que falhou fica só neste log (pode citar conta ou cliente)
+        print("\n".join(l for l in saida_q.splitlines() if l.startswith("[FAIL]")) or saida_q[-3000:])
+        motivos.append(f"{motivo_q} (detalhe em historico\\execucoes-agendadas.log)")
     ok, msg = envio_email.envia_radar(OUT_DIR, _conta_ses(), so_operador=bool(motivos),
                                       motivo="; ".join(motivos))
     print(("Só para o Operador — " + "; ".join(motivos) + ". " if motivos else "") + msg)

@@ -1849,6 +1849,30 @@ def main():
     teste("I9 corpo do e-mail: contas em blocos com nome curto, produto, porquê e abertura da aba; rodapé com as fontes",
           not err, str(err[:3]))
 
+    # I10 — portão de qualidade: teste que só olha os arquivos e falha segura o e-mail; falha de
+    #       conferência ao vivo não segura; bateria que não terminou segura; a segunda-feira passa
+    #       pelo portão antes de enviar
+    import inspect as _insp
+    import re as _re10
+    err = []
+    casos_10 = [("[PASS] A1 x\n[PASS] I9 y\nRESULTADO: 2/2 testes passaram", True, []),
+                ("[FAIL] C1 amostra — detalhe\n[PASS] F2 y\nRESULTADO: 1/2 testes passaram", True, []),
+                ("[PASS] C1 x\n[FAIL] F2 resumo — detalhe\n[FAIL] J5 z — d\nRESULTADO: 1/3 testes passaram",
+                 False, ["F2"]),
+                ("Traceback (most recent call last):\nrequests.exceptions.ConnectionError: ...", False, [])]
+    for saida_10, ok_esp, seguram_esp in casos_10:
+        ok_10, motivo_10, seguram_10, _ = _ger.avalia_bateria(saida_10)
+        if ok_10 != ok_esp or seguram_10 != seguram_esp:
+            err.append(f"avalia_bateria({saida_10[:30]!r}…) = {ok_10}, {seguram_10}")
+    ids_10 = set(_re10.findall(r'teste\(\s*f?"([A-L]\d+[a-z]?)\b', Path(__file__).read_text(encoding="utf-8")))
+    if not _ger.TESTES_QUE_USAM_INTERNET <= ids_10:
+        err.append(f"códigos que não existem na bateria: {sorted(_ger.TESTES_QUE_USAM_INTERNET - ids_10)}")
+    fonte_10 = _insp.getsource(_ger.executa_agendado)
+    if not (0 <= fonte_10.find("portao_de_qualidade()") < fonte_10.find("envia_radar(")):
+        err.append("a execução agendada não passa pelo portão antes de enviar")
+    teste("I10 portão de qualidade: falha nos arquivos segura o e-mail, falha ao vivo não, bateria incompleta segura",
+          not err, str(err[:3]))
+
     # ================= J. NORMAS NOVAS DO BCB =================
     print("--- J. Normas novas do BCB (busca de normas ao vivo)")
     import normas_bcb as _nb
